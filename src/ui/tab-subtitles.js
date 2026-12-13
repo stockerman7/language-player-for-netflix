@@ -75,7 +75,10 @@ export class NoticeStackModel {
     }
 
     const renderSig = ordered
-      .map((n) => `${n.key}:${n.variant || 'info'}:${n.signature}:${n.actionLabel || ''}`)
+      .map(
+        (n) =>
+          `${n.key}:${n.variant || 'info'}:${n.dotCls || ''}:${n.signature}:${n.actionLabel || ''}:${n.toggleAction ? `${n.toggleAction.label}=${n.toggleAction.active ? '1' : '0'}` : ''}`
+      )
       .join('\n');
 
     const changed = renderSig !== this._lastNoticeRenderSig;
@@ -591,24 +594,7 @@ export class SubtitlesTab {
       this._starFilterBtn
     );
     topRow.append(this._statusBadge, rightControls);
-
-    // Secondary inline toggle row (shown only when secondary track is active)
-    this._secRow = document.createElement('div');
-    this._secRow.className = 'dlp-sub-toolbar-row';
-    this._secRow.style.display = 'none';
-    const secLabel = document.createElement('span');
-    secLabel.className = 'dlp-field-label';
-    secLabel.textContent = t('subListDisplayOptions', undefined, 'List Display');
-    this._secToggleBtn = document.createElement('button');
-    this._secToggleBtn.type = 'button';
-    this._secToggleBtn.className = 'dlp-mini-toggle is-on';
-    this._secToggleBtn.textContent = t('subShowSecondaryInline', undefined, 'Show Secondary');
-    this._secToggleBtn.addEventListener('click', () => {
-      this._onToggleSecondaryInList(!this._showSecondary);
-    });
-    this._secRow.append(secLabel, this._secToggleBtn);
-
-    toolbar.append(topRow, this._secRow);
+    toolbar.append(topRow);
 
     // Unified sequential notice stack directly below toolbar divider
     this._noticeStackEl = document.createElement('div');
@@ -663,7 +649,7 @@ export class SubtitlesTab {
       row.className = `dlp-notice-row is-${item.variant || 'info'}`;
 
       const dotEl = document.createElement('span');
-      dotEl.className = 'dlp-notice-dot';
+      dotEl.className = item.dotCls ? `dlp-notice-dot ${item.dotCls}` : 'dlp-notice-dot';
       dotEl.setAttribute('aria-hidden', 'true');
 
       const textEl = document.createElement('span');
@@ -692,6 +678,18 @@ export class SubtitlesTab {
         actionBtn.textContent = item.actionLabel;
         actionBtn.addEventListener('click', () => item.onAction());
         rightWrap.appendChild(actionBtn);
+      }
+
+      if (item.toggleAction && item.toggleAction.label && typeof item.toggleAction.onClick === 'function') {
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = item.toggleAction.active
+          ? 'dlp-mini-toggle is-on'
+          : 'dlp-mini-toggle';
+        toggleBtn.setAttribute('aria-pressed', item.toggleAction.active ? 'true' : 'false');
+        toggleBtn.textContent = item.toggleAction.label;
+        toggleBtn.addEventListener('click', () => item.toggleAction.onClick());
+        rightWrap.appendChild(toggleBtn);
       }
 
       const closeBtn = document.createElement('button');
@@ -1108,8 +1106,29 @@ export class SubtitlesTab {
       this._aiDeltaBtn.style.display = 'none';
     }
 
+    // Secondary subtitle availability
+    const hasSecondary = Boolean(secondary && secondary.track && secondary.cues.length > 0);
+
     // Build unified sequential notice stack
     const activeNotices = [];
+
+    if (hasSecondary) {
+      activeNotices.push({
+        key: 'secondary-list-option',
+        variant: 'info',
+        dotCls: this._showSecondary ? 'is-ok' : '',
+        text: t('subListDisplayOptions', undefined, 'List Display'),
+        signature: `sec:${secondary.track.language || secondary.track.label || 'active'}`,
+        autoDismissMs: 0,
+        toggleAction: {
+          label: t('subShowSecondaryInline', undefined, 'Show Secondary'),
+          active: this._showSecondary,
+          onClick: () => {
+            this._onToggleSecondaryInList(!this._showSecondary);
+          },
+        },
+      });
+    }
 
     if (aiSyncEnabled && (aiSyncState.status === 'capturing' || aiSyncState.status === 'analyzing')) {
       const msg =
@@ -1174,11 +1193,6 @@ export class SubtitlesTab {
     }
 
     this._renderNoticeStack(activeNotices);
-
-    // Secondary inline toggle visibility
-    const hasSecondary = Boolean(secondary && secondary.track && secondary.cues.length > 0);
-    this._secRow.style.display = hasSecondary ? 'flex' : 'none';
-    this._secToggleBtn.classList.toggle('is-on', this._showSecondary);
 
     const pCues = primary?.cues || [];
     const sCues = hasSecondary && this._showSecondary ? secondary.cues : [];

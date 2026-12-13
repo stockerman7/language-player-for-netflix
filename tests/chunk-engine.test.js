@@ -433,8 +433,45 @@ test('NoticeStackModel preserves order, closes the VERY LAST notice cleanly, and
   );
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(autoDismissedKey, 'chunk-notice');
+
+  // v1.3.1 secondary-list-option notice: toggleAction.active re-renders without dismissing;
+  // dismiss persists for same language and re-appears on OFF->ON or language switch.
+  const secModel = new NoticeStackModel();
+  const makeSecNotice = (lang, active) => ({
+    key: 'secondary-list-option',
+    variant: 'info',
+    dotCls: active ? 'is-ok' : '',
+    text: '리스트 표시 옵션',
+    signature: `sec:${lang}`,
+    autoDismissMs: 0,
+    toggleAction: { label: '보조 자막 병기', active, onClick: () => {} },
+  });
+  const s1 = secModel.reconcile([makeSecNotice('ko', true)], { nowMs: now });
+  assert.equal(s1.changed, true);
+  assert.equal(s1.items.length, 1);
+
+  const s2 = secModel.reconcile([makeSecNotice('ko', false)], { nowMs: now });
+  assert.equal(s2.changed, true);
+  assert.equal(s2.items.length, 1);
+  assert.equal(s2.items[0].toggleAction.active, false);
+
+  secModel.dismiss('secondary-list-option', 'sec:ko');
+  const s3 = secModel.reconcile([makeSecNotice('ko', false)], { nowMs: now });
+  assert.equal(s3.items.length, 0);
+
+  // OFF -> ON re-shows the option bar
+  secModel.reconcile([], { nowMs: now });
+  const s4 = secModel.reconcile([makeSecNotice('ko', false)], { nowMs: now });
+  assert.equal(s4.items.length, 1);
+
+  // Dismissed for 'ko', then switching secondary language to 'ja' re-shows it
+  secModel.dismiss('secondary-list-option', 'sec:ko');
+  const s5 = secModel.reconcile([makeSecNotice('ja', false)], { nowMs: now });
+  assert.equal(s5.items.length, 1);
+
   model.clearTimers();
   timerModel.clearTimers();
+  secModel.clearTimers();
 });
 
 test('sanitizeSettings preserves independent chunkEnabled/chunkApi and single-cue replay tail', () => {

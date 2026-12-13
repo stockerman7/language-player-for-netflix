@@ -372,6 +372,10 @@ html, body {
   flex-shrink: 0;
 }
 
+.dlp-notice-dot.is-ok {
+  background: var(--accent-bright);
+}
+
 .dlp-notice-row.is-progress {
   color: var(--accent-bright);
   background: rgba(229, 9, 20, 0.06);
@@ -779,6 +783,11 @@ html, body {
   color: var(--accent-bright);
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.dlp-notice-row .dlp-mini-toggle {
+  padding: 3px 8px;
+  border-radius: 6px;
 }
 
 .dlp-cue-list {

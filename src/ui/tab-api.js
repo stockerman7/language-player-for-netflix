@@ -1042,8 +1042,8 @@ export class ApiTab {
     const chunkHasKey = Boolean(settings.chunkApi?.apiKey);
 
     if (syncTab) {
-      syncTab.dot.classList.toggle('is-on', syncOn && syncHasKey);
-      syncTab.dot.classList.toggle('is-hidden', syncOn && !syncHasKey);
+      syncTab.dot.classList.toggle('is-on', syncOn);
+      syncTab.dot.classList.remove('is-hidden');
       syncTab.btn.title = syncOn
         ? syncHasKey
           ? t('apiSubtabSyncActive', [], 'AI Sync · Active')
@@ -1052,8 +1052,8 @@ export class ApiTab {
     }
 
     if (chunkTab) {
-      chunkTab.dot.classList.toggle('is-on', chunkOn && chunkHasKey);
-      chunkTab.dot.classList.toggle('is-hidden', chunkOn && !chunkHasKey);
+      chunkTab.dot.classList.toggle('is-on', chunkOn);
+      chunkTab.dot.classList.remove('is-hidden');
       chunkTab.btn.title = chunkOn
         ? chunkHasKey
           ? t('apiSubtabChunkActive', [], 'AI Chunk · Active')
