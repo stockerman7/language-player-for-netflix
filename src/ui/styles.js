@@ -1026,7 +1026,6 @@ export function getStyles() {
 
     .dlp-btn:hover {
       background: var(--bg-hover);
-      border-color: var(--text-muted);
     }
 
     .dlp-btn.is-active {
@@ -1101,7 +1100,6 @@ export function getStyles() {
 
     .dlp-seg-btn:hover:not(.is-active) {
       background: var(--bg-hover);
-      border-color: var(--border-strong);
       color: var(--text-primary);
     }
 
@@ -1114,7 +1112,6 @@ export function getStyles() {
 
     .dlp-seg-btn.is-active:hover {
       background: rgba(229, 9, 20, 0.24);
-      border-color: var(--accent-bright);
     }
 
     .dlp-hidden-note {

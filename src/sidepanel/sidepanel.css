@@ -1359,7 +1359,6 @@ html, body {
 
 .dlp-btn:hover {
   background: var(--bg-hover);
-  border-color: var(--text-muted);
 }
 
 .dlp-btn.is-active {
@@ -1435,7 +1434,6 @@ html, body {
 
 .dlp-seg-btn:hover:not(.is-active) {
   background: var(--bg-hover);
-  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
@@ -1448,7 +1446,6 @@ html, body {
 
 .dlp-seg-btn.is-active:hover {
   background: rgba(229, 9, 20, 0.24);
-  border-color: var(--accent-bright);
 }
 
 .dlp-hidden-note {
@@ -1672,7 +1669,6 @@ html, body {
 
 .dlp-btn-primary:hover {
   background: rgba(229, 9, 20, 0.26);
-  border-color: var(--accent-bright);
 }
 
 .dlp-btn:disabled {
@@ -1762,7 +1758,6 @@ html, body {
 
 .dlp-filter-accordion-btn:hover {
   background: var(--bg-elevated);
-  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
