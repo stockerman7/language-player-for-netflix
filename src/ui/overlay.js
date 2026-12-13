@@ -1,0 +1,834 @@
+// Custom dual subtitle overlay with live style application, vertical drag positioning,
+// non-overlapping vertical collision avoidance, AI chunk dotted-underline rendering,
+// extended hover auto-pause zone, Opt+Hover word promotion, Shift+Hover chunk removal,
+// and primary subtitle left-click 1-shot replay.
+
+import { SHADOW_MAP, WEIGHT_MAP } from '../storage/settings.js';
+import { mapChunksToTokens } from '../core/chunk-engine.js';
+import { t } from '../core/i18n.js';
+
+const MIN_SUBTITLE_GAP_PX = 10;
+const TOP_SAFE_MARGIN_PX = 12;
+const HOVER_ZONE_PAUSE_MS = 160;
+const HOVER_DWELL_MS = 250;
+const HOVER_SWITCH_MS = 80;
+const HOVER_LEAVE_GRACE_MS = 150;
+
+/**
+ * Pure helper: given viewport height and measured rects of the lower & upper subtitle
+ * layers, returns the required CSS `bottom` (in px) for the upper layer if they overlap
+ * or are closer than `minGapPx`, or `null` if no adjustment is needed.
+ */
+export function computeNonOverlappingUpperBottomPx({
+  viewportHeight,
+  lowerTop,
+  upperBottom,
+  upperHeight,
+  minGapPx = MIN_SUBTITLE_GAP_PX,
+  topMarginPx = TOP_SAFE_MARGIN_PX,
+}) {
+  if (
+    !Number.isFinite(viewportHeight) ||
+    viewportHeight <= 0 ||
+    !Number.isFinite(lowerTop) ||
+    !Number.isFinite(upperBottom) ||
+    !Number.isFinite(upperHeight)
+  ) {
+    return null;
+  }
+
+  const gap = lowerTop - upperBottom;
+  if (gap >= minGapPx) {
+    return null;
+  }
+
+  const neededBottomPx = Math.round(viewportHeight - lowerTop + minGapPx);
+  const maxBottomPx = Math.max(0, Math.round(viewportHeight - upperHeight - topMarginPx));
+  return Math.max(0, Math.min(maxBottomPx, neededBottomPx));
+}
+
+export class SubtitleOverlay {
+  constructor({
+    root,
+    popup = null,
+    onChangeVerticalPos,
+    getCueChunks = null,
+    onHoverPause = null,
+    onHoverResume = null,
+    onLookupWord = null,
+    onPromoteWord = null,
+    onRemoveChunk = null,
+    onReplayCue = null,
+  }) {
+    this._onChangeVerticalPos = onChangeVerticalPos;
+    this._popup = popup;
+    this._getCueChunks = getCueChunks;
+    this._onHoverPause = onHoverPause;
+    this._onHoverResume = onHoverResume;
+    this._onLookupWord = onLookupWord;
+    this._onPromoteWord = onPromoteWord;
+    this._onRemoveChunk = onRemoveChunk;
+    this._onReplayCue = onReplayCue;
+
+    this._dragSlot = null;
+    this._isDragging = false;
+    this._settings = null;
+    this._activeCues = { primary: null, secondary: null };
+    this._renderedPrimaryChunks = [];
+
+    // Chunk hover / modifier state
+    this._pointerInZone = false;
+    this._hoverZonePaused = false;
+    this._hoverPauseTimer = null;
+    this._dwellTimer = null;
+    this._pendingChunkIdx = -1;
+    this._dismissTimer = null;
+    this._hoveredWordEl = null;
+    this._activeChunkIdx = -1;
+    this._activeWordMode = false; // true while Opt+Hover popup is showing
+    this._activeWordInsideChunkIdx = -1;
+    this._lookupSeq = 0;
+    this._pendingChunkRefresh = false;
+
+    this._container = document.createElement('div');
+    this._container.className = 'dlp-overlay-container';
+
+    this._layers = {
+      primary: this._createLayer('primary', t('slotPrimary', undefined, 'Primary')),
+      secondary: this._createLayer('secondary', t('slotSecondary', undefined, 'Secondary')),
+    };
+
+    this._bindPrimaryChunkInteractions();
+
+    this._container.appendChild(this._layers.secondary.el);
+    this._container.appendChild(this._layers.primary.el);
+    root.appendChild(this._container);
+
+    this._boundKeyDown = this._onWindowKeyDown.bind(this);
+    this._boundKeyUp = this._onWindowKeyUp.bind(this);
+    window.addEventListener('keydown', this._boundKeyDown, true);
+    window.addEventListener('keyup', this._boundKeyUp, true);
+  }
+
+  _isChunkInteractive() {
+    return Boolean(
+      this._settings &&
+        this._settings.chunkEnabled &&
+        !this._dragSlot &&
+        !this._settings.primary?.hidden &&
+        this._activeCues.primary
+    );
+  }
+
+  _createLayer(slot, label) {
+    const el = document.createElement('div');
+    el.className = `dlp-sub-layer dlp-sub-${slot} is-hidden`;
+
+    const badge = document.createElement('div');
+    badge.className = 'dlp-drag-badge';
+    badge.textContent = t('overlayDragBadge', [label], `${label} position drag`);
+
+    const textEl = document.createElement('div');
+    textEl.className = 'dlp-sub-text is-multi';
+
+    el.appendChild(badge);
+    el.appendChild(textEl);
+
+    let dragging = false;
+    let grabOffsetPx = 0;
+
+    const updateFromClientY = (clientY) => {
+      const h = window.innerHeight || document.documentElement.clientHeight || 1;
+      const targetBottomY = clientY + grabOffsetPx;
+      const pct = Math.round(((h - targetBottomY) / h) * 100);
+      const clamped = Math.min(90, Math.max(0, pct));
+      el.style.bottom = `${clamped}%`;
+      badge.textContent = t('overlayDragBadgePos', [label, String(clamped)], `${label} position · ${clamped}%`);
+      this._onChangeVerticalPos(slot, clamped);
+    };
+
+    el.addEventListener('pointerdown', (e) => {
+      if (this._dragSlot !== slot) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = true;
+      this._isDragging = true;
+      const rect = el.getBoundingClientRect();
+      grabOffsetPx = rect.bottom - e.clientY;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      updateFromClientY(e.clientY);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging || this._dragSlot !== slot) return;
+      e.preventDefault();
+      e.stopPropagation();
+      updateFromClientY(e.clientY);
+    });
+
+    const endDrag = (e) => {
+      if (!dragging) return;
+      e.stopPropagation();
+      dragging = false;
+      this._isDragging = false;
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      this._resolveVerticalOverlap();
+    };
+
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+    el.addEventListener('click', (e) => {
+      if (this._dragSlot === slot) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
+
+    return { el, badge, textEl, label };
+  }
+
+  _bindPrimaryChunkInteractions() {
+    const pLayer = this._layers.primary;
+
+    // Extended hover cushion auto-pause when entering primary subtitle zone
+    pLayer.el.addEventListener('pointerenter', () => {
+      if (!this._isChunkInteractive()) return;
+      this._pointerInZone = true;
+      this._cancelDismissTimer();
+      this._scheduleHoverZonePause();
+    });
+
+    pLayer.el.addEventListener('pointerleave', () => {
+      this._pointerInZone = false;
+      this._hoveredWordEl = null;
+      this._cancelHoverPauseTimer();
+      this._cancelDwellTimer();
+      this._scheduleDismiss();
+    });
+
+    pLayer.textEl.addEventListener('pointerover', (e) => {
+      if (!this._isChunkInteractive()) return;
+      const tokEl = e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('.dlp-tok')
+        : null;
+      if (!tokEl) return;
+
+      this._pointerInZone = true;
+      this._cancelDismissTimer();
+      this._scheduleHoverZonePause();
+
+      if (tokEl.dataset.word) {
+        this._hoveredWordEl = tokEl;
+      }
+
+      // Shift + Hover (strictly Shift without Alt/Ctrl/Meta) -> remove chunk immediately
+      if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const chunkIdx = Number(tokEl.dataset.chunkIdx);
+        if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
+          this._handleShiftRemoveChunk(chunkIdx);
+        }
+        return;
+      }
+
+      // Opt(Alt) + Hover -> contextual single-word lookup & instant chunk promotion
+      if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        if (tokEl.dataset.word) {
+          this._handleAltWordHover(tokEl);
+        }
+        return;
+      }
+
+      // Standard hover -> react ONLY on chunk members (250ms dwell on fresh entry, 80ms fast switch)
+      const chunkIdx = Number(tokEl.dataset.chunkIdx);
+      if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
+        this._scheduleChunkHover(chunkIdx);
+      } else if (!this._popup || !this._popup.isPointerInside()) {
+        this._cancelDwellTimer();
+        this._clearHoverHighlight();
+        if (this._popup) this._popup.hide();
+        this._activeChunkIdx = -1;
+        this._activeWordMode = false;
+        this._activeWordInsideChunkIdx = -1;
+      }
+    });
+
+    // Left-click on primary subtitle text -> 1-shot replay of current cue with auto-pause at cue.end - 0.025s
+    pLayer.textEl.addEventListener('pointerdown', (e) => {
+      if (this._dragSlot || e.button !== 0) return;
+      if (this._activeCues.primary) {
+        e.stopPropagation();
+      }
+    });
+
+    pLayer.textEl.addEventListener('click', (e) => {
+      if (this._dragSlot || e.button !== 0) return;
+      if (!this._activeCues.primary) return;
+      const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+      if (sel && sel.toString().trim().length > 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.dismissHover({ resume: false });
+      if (this._onReplayCue) {
+        this._onReplayCue(this._activeCues.primary);
+      }
+    });
+  }
+
+  onPopupPointerEnter() {
+    this._cancelDismissTimer();
+  }
+
+  onPopupPointerLeave() {
+    if (!this._pointerInZone) {
+      this._scheduleDismiss();
+    }
+  }
+
+  _onWindowKeyDown(e) {
+    if (!this._isChunkInteractive() || !this._pointerInZone || !this._hoveredWordEl) return;
+
+    // Pressing Alt while cursor is already resting over a word
+    if (e.key === 'Alt' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      if (this._hoveredWordEl.isConnected && this._hoveredWordEl.dataset.word) {
+        this._handleAltWordHover(this._hoveredWordEl);
+      }
+      return;
+    }
+
+    // Pressing Shift while cursor is already resting over a chunk
+    if (e.key === 'Shift' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (this._hoveredWordEl.isConnected) {
+        const chunkIdx = Number(this._hoveredWordEl.dataset.chunkIdx);
+        if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
+          this._handleShiftRemoveChunk(chunkIdx);
+        }
+      }
+    }
+  }
+
+  _onWindowKeyUp(e) {
+    if (e.key !== 'Alt') return;
+    if (!this._activeWordMode) return;
+    if (this._popup && this._popup.isPointerInside()) return;
+
+    // When releasing Alt over a word inside an existing chunk, restore parent chunk popup smoothly
+    const parentIdx = this._activeWordInsideChunkIdx;
+    this._activeWordMode = false;
+    this._activeWordInsideChunkIdx = -1;
+
+    if (parentIdx >= 0 && this._pointerInZone && this._renderedPrimaryChunks[parentIdx]) {
+      this._activateChunkHover(parentIdx);
+    }
+  }
+
+  _scheduleHoverZonePause() {
+    if (this._hoverZonePaused || this._hoverPauseTimer) return;
+    this._hoverPauseTimer = setTimeout(() => {
+      this._hoverPauseTimer = null;
+      if (!this._pointerInZone || !this._isChunkInteractive()) return;
+      this._hoverZonePaused = true;
+      if (this._onHoverPause) this._onHoverPause();
+    }, HOVER_ZONE_PAUSE_MS);
+  }
+
+  _cancelHoverPauseTimer() {
+    if (this._hoverPauseTimer) {
+      clearTimeout(this._hoverPauseTimer);
+      this._hoverPauseTimer = null;
+    }
+  }
+
+  _cancelDwellTimer() {
+    if (this._dwellTimer) {
+      clearTimeout(this._dwellTimer);
+      this._dwellTimer = null;
+    }
+    this._pendingChunkIdx = -1;
+  }
+
+  _scheduleChunkHover(chunkIdx) {
+    if (!this._activeWordMode && this._activeChunkIdx === chunkIdx && this._popup?.isVisible()) {
+      this._cancelDwellTimer();
+      return;
+    }
+    if (this._pendingChunkIdx === chunkIdx && this._dwellTimer) {
+      return;
+    }
+    this._cancelDwellTimer();
+    this._pendingChunkIdx = chunkIdx;
+    const delayMs = this._hoverZonePaused || this._popup?.isVisible() ? HOVER_SWITCH_MS : HOVER_DWELL_MS;
+    this._dwellTimer = setTimeout(() => {
+      this._dwellTimer = null;
+      this._pendingChunkIdx = -1;
+      if (!this._pointerInZone || !this._isChunkInteractive()) return;
+      this._cancelHoverPauseTimer();
+      if (!this._hoverZonePaused) {
+        this._hoverZonePaused = true;
+        if (this._onHoverPause) this._onHoverPause();
+      }
+      this._activateChunkHover(chunkIdx);
+    }, delayMs);
+  }
+
+  _scheduleDismiss() {
+    this._cancelDismissTimer();
+    this._dismissTimer = setTimeout(() => {
+      this._dismissTimer = null;
+      if (this._pointerInZone) return;
+      if (this._popup && this._popup.isPointerInside()) return;
+      this.dismissHover({ resume: true });
+    }, HOVER_LEAVE_GRACE_MS);
+  }
+
+  _cancelDismissTimer() {
+    if (this._dismissTimer) {
+      clearTimeout(this._dismissTimer);
+      this._dismissTimer = null;
+    }
+  }
+
+  dismissHover({ resume = false } = {}) {
+    this._cancelHoverPauseTimer();
+    this._cancelDwellTimer();
+    this._cancelDismissTimer();
+    this._cancelDwellTimer();
+    this._lookupSeq += 1;
+    this._clearHoverHighlight();
+    this._activeChunkIdx = -1;
+    this._activeWordMode = false;
+    this._activeWordInsideChunkIdx = -1;
+    if (this._popup) this._popup.hide();
+
+    const wasPaused = this._hoverZonePaused;
+    this._hoverZonePaused = false;
+    if (resume && wasPaused && this._onHoverResume) {
+      this._onHoverResume();
+    }
+
+    if (this._pendingChunkRefresh) {
+      this._pendingChunkRefresh = false;
+      this._renderSlot('primary');
+      this._resolveVerticalOverlap();
+    }
+  }
+
+  _clearHoverHighlight() {
+    const pText = this._layers.primary.textEl;
+    for (const node of pText.querySelectorAll('.is-hover-active, .is-word-hover')) {
+      node.classList.remove('is-hover-active', 'is-word-hover');
+    }
+  }
+
+  _getChunkGroupRect(chunkIdx) {
+    const spans = Array.from(
+      this._layers.primary.textEl.querySelectorAll(`.dlp-tok[data-chunk-idx="${chunkIdx}"]`)
+    );
+    if (spans.length === 0) return null;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const s of spans) {
+      const r = s.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.left < left) left = r.left;
+      if (r.top < top) top = r.top;
+      if (r.right > right) right = r.right;
+      if (r.bottom > bottom) bottom = r.bottom;
+    }
+    if (!Number.isFinite(left)) return null;
+    return {
+      left,
+      top,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+    };
+  }
+
+  _activateChunkHover(chunkIdx) {
+    const chunk = this._renderedPrimaryChunks[chunkIdx];
+    if (!chunk) return;
+    if (!this._activeWordMode && this._activeChunkIdx === chunkIdx && this._popup?.isVisible()) {
+      return;
+    }
+
+    this._cancelDwellTimer();
+    this._lookupSeq += 1;
+    this._activeWordMode = false;
+    this._activeWordInsideChunkIdx = -1;
+    this._activeChunkIdx = chunkIdx;
+    this._clearHoverHighlight();
+
+    const spans = this._layers.primary.textEl.querySelectorAll(
+      `.dlp-tok[data-chunk-idx="${chunkIdx}"]`
+    );
+    for (const s of spans) {
+      s.classList.add('is-hover-active');
+    }
+
+    const rect = this._getChunkGroupRect(chunkIdx);
+    if (rect && this._popup) {
+      this._popup.showChunk(chunk, rect);
+    }
+  }
+
+  async _handleAltWordHover(tokEl) {
+    const cue = this._activeCues.primary;
+    if (!cue || !tokEl || !tokEl.dataset.word) return;
+
+    const word = tokEl.dataset.word;
+    const wordIdx = Number(tokEl.dataset.wordIdx);
+    const parentChunkIdx = Number(tokEl.dataset.chunkIdx);
+    const isInsideChunk = Number.isInteger(parentChunkIdx) && parentChunkIdx >= 0;
+
+    // Immediately pause on Opt+Hover even before zone/dwell timer
+    this._cancelHoverPauseTimer();
+    this._cancelDwellTimer();
+    if (!this._hoverZonePaused) {
+      this._hoverZonePaused = true;
+      if (this._onHoverPause) this._onHoverPause();
+    }
+
+    const seq = ++this._lookupSeq;
+    this._activeWordMode = true;
+    this._activeWordInsideChunkIdx = isInsideChunk ? parentChunkIdx : -1;
+    this._activeChunkIdx = -1;
+    this._clearHoverHighlight();
+    tokEl.classList.add('is-word-hover');
+
+    const anchorRect = tokEl.getBoundingClientRect();
+    if (this._popup) {
+      this._popup.showLoading(word, anchorRect);
+    }
+
+    if (!this._onLookupWord) return;
+    const res = await this._onLookupWord({
+      cue,
+      word,
+      wordIdx,
+      isInsideChunk,
+    });
+
+    if (seq !== this._lookupSeq) return;
+    if (this._activeCues.primary?.id !== cue.id) return;
+
+    if (!res || !res.ok) {
+      if (this._popup) {
+        this._popup.showError(word, res?.error || t('errWordFail', undefined, 'Failed to look up word meaning.'), anchorRect);
+      }
+      return;
+    }
+
+    // If word is inside an existing chunk: show contextual word meaning ONLY without altering parent chunk
+    if (isInsideChunk) {
+      if (this._popup) {
+        this._popup.showChunk(
+          {
+            surface: word,
+            baseForm: res.baseForm,
+            meaningEn: res.meaningEn,
+            subChunks: [],
+          },
+          anchorRect
+        );
+      }
+      return;
+    }
+
+    // Non-chunk word: promote to user chunk & immediately re-render dotted underline in-place
+    if (this._onPromoteWord) {
+      const promoted = await this._onPromoteWord({
+        cue,
+        word,
+        wordIdx,
+        lookupResult: { baseForm: res.baseForm, meaningEn: res.meaningEn },
+      });
+      if (seq !== this._lookupSeq || this._activeCues.primary?.id !== cue.id) return;
+
+      if (promoted && promoted.promoted && promoted.chunk) {
+        this._activeWordMode = false;
+        this._activeWordInsideChunkIdx = -1;
+        this.refreshChunks({ force: true, highlightChunk: promoted.chunk });
+        return;
+      }
+    }
+
+    if (this._popup) {
+      this._popup.showChunk(
+        {
+          surface: word,
+          baseForm: res.baseForm,
+          meaningEn: res.meaningEn,
+          subChunks: [],
+        },
+        anchorRect
+      );
+    }
+  }
+
+  async _handleShiftRemoveChunk(chunkIdx) {
+    const cue = this._activeCues.primary;
+    const chunk = this._renderedPrimaryChunks[chunkIdx];
+    if (!cue || !chunk) return;
+
+    this._cancelDwellTimer();
+    this._lookupSeq += 1;
+    this._clearHoverHighlight();
+    this._activeChunkIdx = -1;
+    this._activeWordMode = false;
+    this._activeWordInsideChunkIdx = -1;
+    if (this._popup) this._popup.hide();
+
+    // Keep paused while cursor stays on subtitle so user can remove multiple chunks effortlessly
+    if (!this._hoverZonePaused) {
+      this._hoverZonePaused = true;
+      if (this._onHoverPause) this._onHoverPause();
+    }
+
+    if (this._onRemoveChunk) {
+      await this._onRemoveChunk({ cue, chunk });
+    }
+    this.refreshChunks({ force: true });
+  }
+
+  /**
+   * Re-render primary subtitle chunks when background batch completes or user edits chunks.
+   * - force: false -> defer while pointer is hovering/viewing popup (`_pendingChunkRefresh = true`)
+   * - force: true  -> immediate in-place refresh (used for Opt promote / Shift remove)
+   */
+  refreshChunks({ force = false, highlightChunk = null } = {}) {
+    const isHoverActive =
+      this._pointerInZone || (this._popup && this._popup.isVisible());
+
+    if (!force && isHoverActive) {
+      this._pendingChunkRefresh = true;
+      return;
+    }
+
+    this._pendingChunkRefresh = false;
+    this._renderSlot('primary');
+    this._resolveVerticalOverlap();
+
+    if (highlightChunk) {
+      const targetSurface = String(highlightChunk.surface || '').toLowerCase();
+      const idx = this._renderedPrimaryChunks.findIndex(
+        (c) => c && String(c.surface || '').toLowerCase() === targetSurface
+      );
+      if (idx >= 0) {
+        this._activateChunkHover(idx);
+      }
+    }
+  }
+
+  setDragMode(slot) {
+    this._dragSlot = slot === 'primary' || slot === 'secondary' ? slot : null;
+    if (this._dragSlot) {
+      this.dismissHover({ resume: false });
+    }
+    this._renderSlot('primary');
+    this._renderSlot('secondary');
+    this._resolveVerticalOverlap();
+  }
+
+  getDragMode() {
+    return this._dragSlot;
+  }
+
+  updateSettings(settings) {
+    const prevChunkEnabled = Boolean(this._settings?.chunkEnabled);
+    this._settings = settings;
+    if (prevChunkEnabled && !settings?.chunkEnabled) {
+      this.dismissHover({ resume: false });
+    }
+    this._renderSlot('primary');
+    this._renderSlot('secondary');
+    this._resolveVerticalOverlap();
+  }
+
+  updateCues({ primaryCue, secondaryCue }) {
+    const pChanged =
+      (this._activeCues.primary?.id || null) !== (primaryCue?.id || null) ||
+      (this._activeCues.primary?.text || '') !== (primaryCue?.text || '');
+    const sChanged =
+      (this._activeCues.secondary?.id || null) !== (secondaryCue?.id || null) ||
+      (this._activeCues.secondary?.text || '') !== (secondaryCue?.text || '');
+
+    this._activeCues.primary = primaryCue || null;
+    this._activeCues.secondary = secondaryCue || null;
+
+    if (pChanged) {
+      this._cancelDwellTimer();
+      this._hoveredWordEl = null;
+      this._activeChunkIdx = -1;
+      this._activeWordMode = false;
+      this._activeWordInsideChunkIdx = -1;
+      this._cancelDwellTimer();
+    this._lookupSeq += 1;
+      this._pendingChunkRefresh = false;
+      if (this._popup) this._popup.hide();
+      this._renderSlot('primary');
+    }
+    if (sChanged) this._renderSlot('secondary');
+    if (pChanged || sChanged) this._resolveVerticalOverlap();
+  }
+
+  _resolveVerticalOverlap() {
+    if (!this._settings || this._isDragging) return;
+
+    const pLayer = this._layers.primary;
+    const sLayer = this._layers.secondary;
+    const pCfg = this._settings.primary;
+    const sCfg = this._settings.secondary;
+
+    const pVisible = !pLayer.el.classList.contains('is-hidden');
+    const sVisible = !sLayer.el.classList.contains('is-hidden');
+
+    if (!pVisible || !sVisible) {
+      pLayer.el.style.bottom = `${pCfg.verticalPos}%`;
+      sLayer.el.style.bottom = `${sCfg.verticalPos}%`;
+      return;
+    }
+
+    const primaryIsLower = Number(pCfg.verticalPos) <= Number(sCfg.verticalPos);
+    const lower = primaryIsLower ? pLayer : sLayer;
+    const upper = primaryIsLower ? sLayer : pLayer;
+    const lowerCfg = primaryIsLower ? pCfg : sCfg;
+    const upperCfg = primaryIsLower ? sCfg : pCfg;
+
+    lower.el.style.bottom = `${lowerCfg.verticalPos}%`;
+
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    const lowerRect = lower.el.getBoundingClientRect();
+    const upperRect = upper.el.getBoundingClientRect();
+    if (vh <= 0 || lowerRect.height <= 0 || upperRect.height <= 0) {
+      upper.el.style.bottom = `${upperCfg.verticalPos}%`;
+      return;
+    }
+
+    const baselineUpperBottom = vh * (1 - Number(upperCfg.verticalPos) / 100);
+    const adjustedBottomPx = computeNonOverlappingUpperBottomPx({
+      viewportHeight: vh,
+      lowerTop: lowerRect.top,
+      upperBottom: baselineUpperBottom,
+      upperHeight: upperRect.height,
+    });
+
+    if (adjustedBottomPx !== null) {
+      upper.el.style.bottom = `${adjustedBottomPx}px`;
+    } else {
+      upper.el.style.bottom = `${upperCfg.verticalPos}%`;
+    }
+  }
+
+  _renderSlot(slot) {
+    if (!this._settings) return;
+    const cfg = this._settings[slot];
+    const layer = this._layers[slot];
+    const cue = this._activeCues[slot];
+    const isDraggable = this._dragSlot === slot;
+
+    layer.el.classList.toggle('is-draggable', isDraggable);
+    layer.badge.textContent = t(
+      'overlayDragBadgeFull',
+      [layer.label, String(cfg.verticalPos)],
+      `${layer.label} position · ${cfg.verticalPos}% (Drag up/down)`
+    );
+
+    if (cfg.hidden && !isDraggable) {
+      layer.el.classList.add('is-hidden');
+      layer.el.classList.remove('is-chunk-interactive', 'is-replay-clickable');
+      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      return;
+    }
+
+    const displayText = cue
+      ? cue.text
+      : isDraggable
+        ? t('overlayPreviewText', [layer.label], `${layer.label} position preview subtitle`)
+        : '';
+
+    if (!displayText) {
+      layer.el.classList.add('is-hidden');
+      layer.el.classList.remove('is-chunk-interactive', 'is-replay-clickable');
+      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      return;
+    }
+
+    layer.el.classList.remove('is-hidden');
+
+    const formatted =
+      cfg.lineWrap === 'single' ? displayText.replace(/\n+/g, ' ') : displayText;
+
+    const enableChunkMarkup =
+      slot === 'primary' &&
+      Boolean(this._settings.chunkEnabled) &&
+      !isDraggable &&
+      Boolean(cue);
+
+    const enableReplayClick = slot === 'primary' && !isDraggable && Boolean(cue);
+    layer.el.classList.toggle('is-chunk-interactive', enableChunkMarkup);
+    layer.el.classList.toggle('is-replay-clickable', enableReplayClick);
+
+    if (enableChunkMarkup) {
+      const chunks =
+        typeof this._getCueChunks === 'function' ? this._getCueChunks(cue.id) || [] : [];
+      this._renderedPrimaryChunks = chunks;
+      const tokens = mapChunksToTokens(formatted, chunks);
+      layer.textEl.textContent = '';
+      const frag = document.createDocumentFragment();
+      for (const tok of tokens) {
+        if (tok.isWord || tok.isChunkMember) {
+          const span = document.createElement('span');
+          span.className = tok.isChunkMember ? 'dlp-tok is-chunk-member' : 'dlp-tok';
+          span.textContent = tok.text;
+          if (tok.isWord) {
+            span.dataset.word = tok.text;
+            span.dataset.wordIdx = String(tok.wordIdx);
+          }
+          if (tok.isChunkMember && tok.chunkIndex >= 0) {
+            span.dataset.chunkIdx = String(tok.chunkIndex);
+          }
+          frag.appendChild(span);
+        } else {
+          frag.appendChild(document.createTextNode(tok.text));
+        }
+      }
+      layer.textEl.appendChild(frag);
+    } else {
+      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      layer.textEl.textContent = formatted;
+    }
+
+    layer.textEl.classList.toggle('is-single', cfg.lineWrap === 'single');
+    layer.textEl.classList.toggle('is-multi', cfg.lineWrap !== 'single');
+
+    const basePx = Math.max(18, Math.min(34, Math.round(window.innerWidth * 0.022)));
+    const fontPx = Math.round(basePx * cfg.scale * 10) / 10;
+    const weight = WEIGHT_MAP[cfg.weightLevel] || 500;
+    const shadow = SHADOW_MAP[cfg.shadowLevel] ?? SHADOW_MAP[2];
+    const alpha = Math.max(0, Math.min(1, cfg.bgOpacity / 100));
+
+    layer.textEl.style.fontSize = `${fontPx}px`;
+    layer.textEl.style.color = cfg.color;
+    layer.textEl.style.fontWeight = String(weight);
+    layer.textEl.style.textShadow = shadow;
+    layer.textEl.style.backgroundColor = alpha > 0 ? `rgba(10, 12, 14, ${alpha})` : 'transparent';
+    layer.textEl.style.padding = alpha > 0 ? '4px 12px' : '0 4px';
+  }
+
+  destroy() {
+    this.dismissHover({ resume: false });
+    window.removeEventListener('keydown', this._boundKeyDown, true);
+    window.removeEventListener('keyup', this._boundKeyUp, true);
+  }
+}

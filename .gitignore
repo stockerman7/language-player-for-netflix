@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Dependencies & logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Environment & local secrets
+.env
+.env.*
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Release packages & local store graphics
+*.zip
+store-assets/
+
+# Local working specs & checklists (excluded from repository)
+*_spec.md
+netflix_porting_checklist.md
