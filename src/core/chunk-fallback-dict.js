@@ -359,6 +359,7 @@ export function lookupFallbackChunks(text) {
       baseForm: entry.baseForm,
       meaningEn: entry.meaningEn,
       subChunks: [],
+      category: 'idiom_phrasal',
       source: 'fallback',
     });
     if (found.length >= 3) break;

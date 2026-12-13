@@ -133,6 +133,9 @@ class SidePanelController {
           active: this.bookmarkFilterActive,
         });
       },
+      onChangeListTextSize: (size) => {
+        this.settings.update({ listTextSize: size });
+      },
     });
 
     this.settingsTab = new SettingsTab({
@@ -175,6 +178,9 @@ class SidePanelController {
       },
       onUpdateChunkOptions: async (patch) => {
         await this.settings.updateChunkApi(patch);
+      },
+      onSaveChunkFilter: async (patch) => {
+        await this.settings.updateChunkFilter(patch);
       },
       onClearChunkCache: async () => {
         await clearAllChunkCache();

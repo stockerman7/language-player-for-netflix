@@ -167,17 +167,18 @@ export class ChunkHoverPopup {
   }
 
   showLoading(word, anchorRect) {
-    this._termEl.textContent = String(word || '').trim();
-    this._meaningEl.textContent = t('popupLoadingMeaning', undefined, 'Looking up contextual meaning…');
-    this._meaningEl.classList.add('is-muted');
-    this._rowsEl.textContent = '';
-    this._rowsEl.style.display = 'none';
+    const cleanWord = String(word || '').trim();
+    this._termEl.textContent = cleanWord;
+    this._meaningEl.textContent = t('popupLoadingMeaning', undefined, 'Looking up meaning...');
+    this._meaningEl.classList.add('is-muted', 'is-loading');
+    this._renderSearchRows(cleanWord ? [cleanWord] : []);
     this._openAt(anchorRect);
   }
 
   showError(word, message, anchorRect) {
     this._termEl.textContent = String(word || '').trim();
     this._meaningEl.textContent = message || t('popupMeaningFail', undefined, 'Failed to load meaning.');
+    this._meaningEl.classList.remove('is-loading');
     this._meaningEl.classList.add('is-muted');
     this._rowsEl.textContent = '';
     this._rowsEl.style.display = 'none';
@@ -196,13 +197,13 @@ export class ChunkHoverPopup {
 
     this._termEl.textContent = baseForm;
     this._meaningEl.textContent = meaningEn;
-    this._meaningEl.classList.remove('is-muted');
+    this._meaningEl.classList.remove('is-muted', 'is-loading');
 
     // Multi-level search list (max 3 rows: baseForm + up to 2 subChunks)
     const terms = [];
     const seen = new Set();
-    for (const t of [baseForm, ...subChunks]) {
-      const clean = String(t || '').trim();
+    for (const item of [baseForm, ...subChunks]) {
+      const clean = String(item || '').trim();
       if (!clean) continue;
       const lower = clean.toLowerCase();
       if (seen.has(lower)) continue;
@@ -211,8 +212,13 @@ export class ChunkHoverPopup {
       if (terms.length >= 3) break;
     }
 
+    this._renderSearchRows(terms);
+    this._openAt(anchorRect);
+  }
+
+  _renderSearchRows(terms) {
     this._rowsEl.textContent = '';
-    if (terms.length > 0) {
+    if (Array.isArray(terms) && terms.length > 0) {
       this._rowsEl.style.display = 'flex';
       for (const term of terms) {
         const row = document.createElement('div');
@@ -271,8 +277,6 @@ export class ChunkHoverPopup {
     } else {
       this._rowsEl.style.display = 'none';
     }
-
-    this._openAt(anchorRect);
   }
 
   _openAt(anchorRect) {

@@ -64,12 +64,13 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   });
   mgr.attach(target);
 
-  // Match all 14 default hotkeys (3 seek + 2 bookmark + 2 hide toggle + 2 vertical pos + 5 sync) regardless of IME key value
+  // Match all 15 default hotkeys (3 seek + 2 bookmark + 1 AI chunk + 2 hide toggle + 2 vertical pos + 5 sync) regardless of IME key value
   const eComma = makeKeyEvent('Comma', { key: 'Process' });
   const eSlash = makeKeyEvent('Slash', { key: '/' });
   const ePeriod = makeKeyEvent('Period', { key: '.' });
   const eBookmark = makeKeyEvent('KeyB', { key: 'ㅠ' });
   const eBookmarkFilter = makeKeyEvent('KeyV', { key: 'ㅍ' });
+  const eChunk = makeKeyEvent('KeyC', { key: 'ㅊ' });
   const eSemi = makeKeyEvent('Semicolon', { key: ';' });
   const eQuote = makeKeyEvent('Quote', { key: "'" });
   const eUp = makeKeyEvent('KeyO', { key: 'ㅐ' });
@@ -79,7 +80,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   const eMinus = makeKeyEvent('Minus', { key: '-' });
   const eEqual = makeKeyEvent('Equal', { key: '=' });
   const eReset = makeKeyEvent('Backslash', { key: '\\' });
-  for (const ev of [eComma, eSlash, ePeriod, eBookmark, eBookmarkFilter, eSemi, eQuote, eUp, eDown, eBLeft, eBRight, eMinus, eEqual, eReset]) {
+  for (const ev of [eComma, eSlash, ePeriod, eBookmark, eBookmarkFilter, eChunk, eSemi, eQuote, eUp, eDown, eBLeft, eBRight, eMinus, eEqual, eReset]) {
     target.dispatch(ev);
     assert.equal(ev.prevented, true);
     assert.equal(ev.stopped, true);
@@ -91,6 +92,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
     'next',
     'toggleBookmark',
     'toggleBookmarkFilter',
+    'toggleChunk',
     'togglePrimaryHide',
     'toggleSecondaryHide',
     'moveSubtitlesUp',
@@ -109,7 +111,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
     assert.equal(ev.prevented, false, `Must not preventDefault on ${netflixKey}`);
     assert.equal(ev.stopped, false, `Must not stopImmediatePropagation on ${netflixKey}`);
   }
-  assert.equal(actions.length, 14);
+  assert.equal(actions.length, 15);
 
   // Ignore Shadow DOM <input> inside composedPath
   const shadowInputEvent = makeKeyEvent('Comma', {
@@ -118,14 +120,14 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   });
   target.dispatch(shadowInputEvent);
   assert.equal(shadowInputEvent.prevented, false);
-  assert.equal(actions.length, 14);
+  assert.equal(actions.length, 15);
 
   // Ignore while recording mode is active
   mgr.setRecording(true);
   const recEvent = makeKeyEvent('BracketLeft');
   target.dispatch(recEvent);
   assert.equal(recEvent.prevented, false);
-  assert.equal(actions.length, 14);
+  assert.equal(actions.length, 15);
 });
 
 test('Settings sanitization clamps ranges, normalizes HEX, and formats key codes', () => {
@@ -153,6 +155,11 @@ test('Settings sanitization clamps ranges, normalizes HEX, and formats key codes
   assert.equal(sanitized.primary.bgOpacity, 100);
   assert.equal(sanitized.primary.lineWrap, 'single');
   assert.equal(sanitized.secondary.scale, DEFAULT_SETTINGS.secondary.scale);
+  assert.equal(sanitized.listTextSize, 2);
+  assert.equal(sanitizeSettings({ listTextSize: 0 }).listTextSize, 1);
+  assert.equal(sanitizeSettings({ listTextSize: 9 }).listTextSize, 3);
+  assert.equal(sanitized.chunkFilter.preset, 'immersion');
+  assert.equal(sanitized.hotkeys.toggleChunk.code, 'KeyC');
   assert.equal(formatKeyCode('Comma'), ',');
   assert.equal(formatKeyCode('KeyJ'), 'J');
   assert.equal(formatKeyCode('Digit3'), '3');

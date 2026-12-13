@@ -37,6 +37,27 @@ function isValidEpisodeEntry(entry) {
   );
 }
 
+const CATEGORY_TO_CODE = {
+  idiom_phrasal: 'a',
+  spoken_expr: 'b',
+  cultural_icon: 'c',
+  advanced_vocab: 'd',
+};
+
+const CODE_TO_CATEGORY = {
+  a: 'idiom_phrasal',
+  b: 'spoken_expr',
+  c: 'cultural_icon',
+  d: 'advanced_vocab',
+};
+
+function normalizeCategory(raw) {
+  if (typeof raw === 'string' && Object.prototype.hasOwnProperty.call(CATEGORY_TO_CODE, raw)) {
+    return raw;
+  }
+  return 'idiom_phrasal';
+}
+
 function encodeChunkTuple(chunk) {
   const surface = String(chunk?.surface || '').trim();
   if (!surface) return null;
@@ -47,7 +68,11 @@ function encodeChunkTuple(chunk) {
     ? chunk.subChunks.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 2)
     : [];
   const isUser = chunk?.source === 'user';
+  const catCode = CATEGORY_TO_CODE[normalizeCategory(chunk?.category)] || 'a';
 
+  if (catCode !== 'a') {
+    return [surface, baseFormOrEmpty, meaningEn, subChunks, isUser ? 1 : 0, catCode];
+  }
   if (isUser) {
     return [surface, baseFormOrEmpty, meaningEn, subChunks, 1];
   }
@@ -68,7 +93,11 @@ function decodeChunkItem(item) {
       ? item[3].map((s) => String(s || '').trim()).filter(Boolean).slice(0, 2)
       : [];
     const source = item[4] === 1 || item[4] === true ? 'user' : 'ai';
-    return { surface, baseForm, meaningEn, subChunks, source };
+    const category =
+      typeof item[5] === 'string' && Object.prototype.hasOwnProperty.call(CODE_TO_CATEGORY, item[5])
+        ? CODE_TO_CATEGORY[item[5]]
+        : 'idiom_phrasal';
+    return { surface, baseForm, meaningEn, subChunks, category, source };
   }
   if (item && typeof item === 'object') {
     const surface = String(item.surface || '').trim();
@@ -80,6 +109,7 @@ function decodeChunkItem(item) {
       subChunks: Array.isArray(item.subChunks)
         ? item.subChunks.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 2)
         : [],
+      category: normalizeCategory(item.category),
       source: item.source === 'user' ? 'user' : 'ai',
     };
   }

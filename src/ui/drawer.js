@@ -249,7 +249,8 @@ function createChunkBubbleIconSvg() {
 }
 
 export class FloatingTrigger {
-  constructor({ root, onClick, onToggleChunk }) {
+  constructor({ root, onClick, onToggleChunk, onRestorePlayerFocus = null }) {
+    this._onRestorePlayerFocus = onRestorePlayerFocus;
     this._lastTriggerPos = '';
     this._lockedViewport = '';
     this._candidatePosKey = '';
@@ -312,12 +313,23 @@ export class FloatingTrigger {
       this._syncOnceAndSchedule();
     });
 
+    // Prevent floating buttons from stealing keyboard focus so Space always controls video playback
+    const preventFocusSteal = (e) => {
+      e.preventDefault();
+    };
+    this._trigger.addEventListener('mousedown', preventFocusSteal);
+    this._chunkBtn.addEventListener('mousedown', preventFocusSteal);
+
     this._trigger.addEventListener('click', () => {
+      this._trigger.blur();
       if (onClick) onClick();
+      if (this._onRestorePlayerFocus) this._onRestorePlayerFocus();
     });
 
     this._chunkBtn.addEventListener('click', () => {
+      this._chunkBtn.blur();
       if (onToggleChunk) onToggleChunk(!this._chunkEnabled);
+      if (this._onRestorePlayerFocus) this._onRestorePlayerFocus();
     });
 
     this._onUserActivity = () => {

@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  CHUNK_CATEGORIES,
+  CHUNK_RESPONSE_SCHEMA,
   buildChunkHighlightsPayload,
   buildGoogleSearchUrl,
   computeChunkSourceStats,
+  filterChunksBySettings,
   isEnglishSubtitleTrack,
   isNoiseCueText,
   isNonDialogueCue,
@@ -36,7 +39,16 @@ import {
   saveEpisodeChunkCache,
   trimChunkCacheStore,
 } from '../src/storage/chunk-cache.js';
-import { CHUNK_MODELS, DEFAULT_CHUNK_API, sanitizeSettings } from '../src/storage/settings.js';
+import {
+  CHUNK_FILTER_PRESETS,
+  CHUNK_MODELS,
+  DEFAULT_CHUNK_API,
+  DEFAULT_CHUNK_FILTER,
+  SettingsStore,
+  resolveChunkFilterPreset,
+  sanitizeChunkFilter,
+  sanitizeSettings,
+} from '../src/storage/settings.js';
 import { createBookmarkClipTracker } from '../src/storage/bookmarks.js';
 import { buildEnglishSearchUrl } from '../src/ui/chunk-popup.js';
 import { NoticeStackModel, renderCuePrimaryText } from '../src/ui/tab-subtitles.js';
@@ -563,4 +575,204 @@ test('renderCuePrimaryText composes display-only chunk underlines and <mark> sea
   );
   assert.ok(overlapping);
   assert.equal(overlapping.textContent, 'it out');
+});
+
+test('v1.3.0 chunkFilter presets, category filtering, user-chunk protection, and highlight payload filtering', () => {
+  assert.deepEqual(CHUNK_CATEGORIES, ['idiom_phrasal', 'spoken_expr', 'cultural_icon', 'advanced_vocab']);
+  assert.deepEqual(CHUNK_RESPONSE_SCHEMA.properties.items.items.properties.chunks.items.properties.category.enum, CHUNK_CATEGORIES);
+  assert.equal(DEFAULT_CHUNK_FILTER.preset, 'immersion');
+  assert.equal(DEFAULT_CHUNK_FILTER.categories.advanced_vocab, false);
+
+  assert.equal(resolveChunkFilterPreset(CHUNK_FILTER_PRESETS.all), 'all');
+  assert.equal(resolveChunkFilterPreset(CHUNK_FILTER_PRESETS.immersion), 'immersion');
+  assert.equal(resolveChunkFilterPreset(CHUNK_FILTER_PRESETS.minimal), 'minimal');
+  assert.equal(
+    resolveChunkFilterPreset({
+      idiom_phrasal: true,
+      spoken_expr: false,
+      cultural_icon: true,
+      advanced_vocab: false,
+    }),
+    'custom'
+  );
+
+  const sanitizedPreset = sanitizeChunkFilter({ preset: 'minimal' });
+  assert.equal(sanitizedPreset.preset, 'minimal');
+  assert.deepEqual(sanitizedPreset.categories, CHUNK_FILTER_PRESETS.minimal);
+
+  const sampleChunks = [
+    { surface: 'figure out', baseForm: 'figure out', meaningEn: 'solve', category: 'idiom_phrasal', source: 'ai' },
+    { surface: 'frowny-face', baseForm: 'frowny-face', meaningEn: 'sad expression', category: 'spoken_expr', source: 'ai' },
+    { surface: 'Shakespeare', baseForm: 'Shakespeare', meaningEn: 'English playwright', category: 'cultural_icon', source: 'ai' },
+    { surface: 'chandelier', baseForm: 'chandelier', meaningEn: 'hanging light fixture', category: 'advanced_vocab', source: 'ai' },
+    { surface: 'myword', baseForm: 'myword', meaningEn: 'user added word', category: 'advanced_vocab', source: 'user' },
+  ];
+
+  // Default immersion hides advanced_vocab AI chunks, but ALWAYS keeps source === 'user'
+  const immersionFiltered = filterChunksBySettings(sampleChunks, DEFAULT_CHUNK_FILTER);
+  assert.deepEqual(
+    immersionFiltered.map((c) => c.surface),
+    ['figure out', 'frowny-face', 'Shakespeare', 'myword']
+  );
+
+  // Even when ALL 4 categories are turned OFF, source === 'user' chunks remain protected
+  const allOff = sanitizeChunkFilter({
+    categories: { idiom_phrasal: false, spoken_expr: false, cultural_icon: false, advanced_vocab: false },
+  });
+  const allOffFiltered = filterChunksBySettings(sampleChunks, allOff);
+  assert.deepEqual(allOffFiltered.map((c) => c.surface), ['myword']);
+
+  // buildChunkHighlightsPayload respects chunkFilter
+  const cues = [{ id: 'c1', text: 'figure out chandelier' }];
+  const cache = new Map([['c1', { source: 'ai', chunks: sampleChunks }]]);
+  const filteredPayload = buildChunkHighlightsPayload(cues, cache, sanitizeChunkFilter({ preset: 'minimal' }));
+  assert.deepEqual(
+    filteredPayload.c1.map((c) => c.surface),
+    ['figure out', 'myword']
+  );
+
+  // Fallback dictionary chunks carry category: 'idiom_phrasal'
+  const fbChunks = lookupFallbackChunks('Let us figure it out right now.');
+  assert.ok(fbChunks.length >= 1);
+  assert.equal(fbChunks[0].category, 'idiom_phrasal');
+});
+
+test('v1.3.0 compact cache preserves 6th-element category codes and stays backwards-compatible with legacy v4 tuples', () => {
+  const encoded = encodeCompactEpisodeEntry({
+    c1: {
+      source: 'ai',
+      chunks: [
+        { surface: 'figure out', baseForm: 'figure out', meaningEn: 'solve', category: 'idiom_phrasal', source: 'ai' },
+        { surface: 'frowny-face', baseForm: 'frowny-face', meaningEn: 'sad face', category: 'spoken_expr', source: 'ai' },
+        { surface: 'Einstein', baseForm: 'Albert Einstein', meaningEn: 'physicist', category: 'cultural_icon', source: 'ai' },
+        { surface: 'chandelier', baseForm: 'chandelier', meaningEn: 'light fixture', category: 'advanced_vocab', source: 'user' },
+      ],
+    },
+  });
+
+  // Default idiom_phrasal omits trailing code; non-default stores 'b'/'c'/'d' at index 5
+  assert.equal(encoded.c.c1[0].length, 3);
+  assert.equal(encoded.c.c1[1][5], 'b');
+  assert.equal(encoded.c.c1[2][5], 'c');
+  assert.equal(encoded.c.c1[3][4], 1);
+  assert.equal(encoded.c.c1[3][5], 'd');
+
+  const decoded = decodeCompactEpisodeEntry(encoded);
+  assert.deepEqual(
+    decoded.c1.chunks.map((c) => [c.surface, c.category, c.source]),
+    [
+      ['figure out', 'idiom_phrasal', 'ai'],
+      ['frowny-face', 'spoken_expr', 'ai'],
+      ['Einstein', 'cultural_icon', 'ai'],
+      ['chandelier', 'advanced_vocab', 'user'],
+    ]
+  );
+
+  // Legacy 3/4/5-element tuples decode cleanly as idiom_phrasal
+  const legacyDecoded = decodeCompactEpisodeEntry({
+    updatedAt: 1000,
+    c: {
+      old1: [['got kicked off', 'get kicked off', 'forced out', ['kick off']]],
+      old2: [['custom', '', 'mine', [], 1]],
+    },
+    e: ['empty1'],
+  });
+  assert.equal(legacyDecoded.old1.chunks[0].category, 'idiom_phrasal');
+  assert.equal(legacyDecoded.old2.chunks[0].source, 'user');
+  assert.equal(legacyDecoded.old2.chunks[0].category, 'idiom_phrasal');
+});
+
+test('v1.3.0 mapChunksToTokens blocks comma merges and supports 3-word-gap separable phrasal verbs', () => {
+  // Comma boundary guard: chunk surface without comma must NOT span across comma-separated list
+  const commaTokens = mapChunksToTokens('intuition, savvy, and cunning', [
+    { surface: 'intuition savvy', baseForm: 'intuition savvy', meaningEn: 'bad merge', source: 'ai' },
+  ]);
+  assert.equal(commaTokens.some((t) => t.isChunkMember), false);
+
+  // Separable 2-part phrasal verb with 2~3 intervening words ("took the little tiara off")
+  const sepTokens = mapChunksToTokens('She took the little tiara off slowly.', [
+    { surface: 'take off', baseForm: 'take off', meaningEn: 'remove clothing or accessory', source: 'ai' },
+  ]);
+  const claimed = sepTokens.filter((t) => t.isChunkMember && t.isWord).map((t) => t.text);
+  assert.deepEqual(claimed, ['took', 'the', 'little', 'tiara', 'off']);
+
+  // Must NOT bridge across a comma/sentence boundary for separable verbs
+  const blockedSep = mapChunksToTokens('Take it, then run off.', [
+    { surface: 'take off', baseForm: 'take off', meaningEn: 'leave', source: 'ai' },
+  ]);
+  assert.equal(blockedSep.some((t) => t.isChunkMember), false);
+});
+
+test('v1.3.0 promoteWordLookupToCueChunks expands plural compounds and separable phrasal verbs', () => {
+  // Plural/inflected compound noun: "Tape measures?" + baseForm "tape measure" -> "Tape measures"
+  const compoundRes = promoteWordLookupToCueChunks({
+    cueText: 'Do you have any Tape measures?',
+    existingChunks: [],
+    clickedWord: 'measures',
+    clickedWordIdx: 5,
+    lookupResult: { baseForm: 'tape measure', meaningEn: 'a flexible ruler for measuring length' },
+  });
+  assert.equal(compoundRes.promoted, true);
+  assert.equal(compoundRes.chunk.surface, 'Tape measures');
+  assert.equal(compoundRes.chunk.source, 'user');
+
+  // Separable 2-part phrasal verb: hovering "took" or "off" in "She took the tiara off." -> "took the tiara off"
+  const sepVerbRes = promoteWordLookupToCueChunks({
+    cueText: 'She took the tiara off.',
+    existingChunks: [],
+    clickedWord: 'took',
+    clickedWordIdx: 1,
+    lookupResult: { baseForm: 'take off', meaningEn: 'remove an item worn on the body' },
+  });
+  assert.equal(sepVerbRes.promoted, true);
+  assert.equal(sepVerbRes.chunk.surface, 'took the tiara off');
+
+  const sepParticleRes = promoteWordLookupToCueChunks({
+    cueText: 'She took the tiara off.',
+    existingChunks: [],
+    clickedWord: 'off',
+    clickedWordIdx: 4,
+    lookupResult: { baseForm: 'take off', meaningEn: 'remove an item worn on the body' },
+  });
+  assert.equal(sepParticleRes.promoted, true);
+  assert.equal(sepParticleRes.chunk.surface, 'took the tiara off');
+});
+
+test('v1.3.0 SettingsStore.updateChunkFilter & parseChunkBatchResponse category normalization', async () => {
+  const store = new SettingsStore();
+  assert.equal(store.get().chunkFilter.preset, 'immersion');
+
+  await store.updateChunkFilter({ preset: 'all' });
+  assert.equal(store.get().chunkFilter.preset, 'all');
+  assert.equal(store.get().chunkFilter.categories.advanced_vocab, true);
+
+  await store.updateChunkFilter({ categories: { spoken_expr: false } });
+  assert.equal(store.get().chunkFilter.preset, 'custom');
+  assert.equal(store.get().chunkFilter.categories.spoken_expr, false);
+
+  await store.updateChunkFilter({ preset: 'minimal' });
+  assert.equal(store.get().chunkFilter.preset, 'minimal');
+  assert.deepEqual(store.get().chunkFilter.categories, CHUNK_FILTER_PRESETS.minimal);
+
+  const parsed = parseChunkBatchResponse(
+    JSON.stringify({
+      items: [
+        {
+          cueId: 'q1',
+          chunks: [
+            { surface: 'frowny-face', baseForm: 'frowny-face', meaningEn: 'sad expression', category: 'spoken_expr' },
+            { surface: 'chandelier', baseForm: 'chandelier', meaningEn: 'light fixture', category: 'advanced_vocab' },
+            { surface: 'figure out', baseForm: 'figure out', meaningEn: 'solve', category: 'invalid_cat' },
+          ],
+        },
+      ],
+    }),
+    ['q1', 'q2']
+  );
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(
+    parsed.entries.get('q1').chunks.map((c) => c.category),
+    ['spoken_expr', 'advanced_vocab', 'idiom_phrasal']
+  );
+  assert.deepEqual(parsed.entries.get('q2'), { source: 'ai', chunks: [] });
 });

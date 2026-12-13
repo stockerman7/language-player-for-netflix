@@ -17,8 +17,10 @@ export function createAppUI({
   onLookupWord,
   onPromoteWord,
   onRemoveChunk,
+  onClearChunkCacheItem,
   onOpenSearch,
   onReplayCue,
+  onRestorePlayerFocus,
 }) {
   const host = new ShadowHost();
   const root = host.mount();
@@ -70,6 +72,7 @@ export function createAppUI({
     onLookupWord,
     onPromoteWord,
     onRemoveChunk,
+    onClearChunkCacheItem,
     onReplayCue,
   });
 
@@ -81,9 +84,10 @@ export function createAppUI({
     onToggleChunk: (nextEnabled) => {
       if (onToggleChunk) onToggleChunk(nextEnabled);
     },
+    onRestorePlayerFocus,
   });
 
-  const cachePrompt = new ChunkCachePrompt({ root });
+  const cachePrompt = new ChunkCachePrompt({ root, onRestorePlayerFocus });
 
   const onLayoutChange = () => {
     host.ensureAttached();

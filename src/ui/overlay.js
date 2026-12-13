@@ -58,6 +58,7 @@ export class SubtitleOverlay {
     onLookupWord = null,
     onPromoteWord = null,
     onRemoveChunk = null,
+    onClearChunkCacheItem = null,
     onReplayCue = null,
   }) {
     this._onChangeVerticalPos = onChangeVerticalPos;
@@ -68,6 +69,7 @@ export class SubtitleOverlay {
     this._onLookupWord = onLookupWord;
     this._onPromoteWord = onPromoteWord;
     this._onRemoveChunk = onRemoveChunk;
+    this._onClearChunkCacheItem = onClearChunkCacheItem;
     this._onReplayCue = onReplayCue;
 
     this._dragSlot = null;
@@ -229,6 +231,12 @@ export class SubtitleOverlay {
         this._hoveredWordEl = tokEl;
       }
 
+      // Ctrl + Hover (strictly Ctrl without Alt/Meta/Shift) -> clear chunk/word cache item for re-analysis
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        this._handleCtrlClearChunkCache(tokEl);
+        return;
+      }
+
       // Shift + Hover (strictly Shift without Alt/Ctrl/Meta) -> remove chunk immediately
       if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
         const chunkIdx = Number(tokEl.dataset.chunkIdx);
@@ -299,6 +307,14 @@ export class SubtitleOverlay {
     if (e.key === 'Alt' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       if (this._hoveredWordEl.isConnected && this._hoveredWordEl.dataset.word) {
         this._handleAltWordHover(this._hoveredWordEl);
+      }
+      return;
+    }
+
+    // Pressing Control while cursor is already resting over a word/chunk
+    if (e.key === 'Control' && !e.altKey && !e.metaKey && !e.shiftKey) {
+      if (this._hoveredWordEl.isConnected) {
+        this._handleCtrlClearChunkCache(this._hoveredWordEl);
       }
       return;
     }
@@ -601,6 +617,38 @@ export class SubtitleOverlay {
     this.refreshChunks({ force: true });
   }
 
+  async _handleCtrlClearChunkCache(tokEl) {
+    const cue = this._activeCues.primary;
+    if (!cue || !tokEl) return;
+
+    const chunkIdx = Number(tokEl.dataset.chunkIdx);
+    const chunk =
+      Number.isInteger(chunkIdx) && chunkIdx >= 0
+        ? this._renderedPrimaryChunks[chunkIdx] || null
+        : null;
+    const word = tokEl.dataset.word || '';
+    if (!chunk && !word) return;
+
+    this._cancelDwellTimer();
+    this._lookupSeq += 1;
+    this._clearHoverHighlight();
+    this._activeChunkIdx = -1;
+    this._activeWordMode = false;
+    this._activeWordInsideChunkIdx = -1;
+    if (this._popup) this._popup.hide();
+
+    // Keep paused while cursor stays on subtitle so user can immediately Alt+hover to re-analyze
+    if (!this._hoverZonePaused) {
+      this._hoverZonePaused = true;
+      if (this._onHoverPause) this._onHoverPause();
+    }
+
+    if (this._onClearChunkCacheItem) {
+      await this._onClearChunkCacheItem({ cue, chunk, word });
+    }
+    this.refreshChunks({ force: true });
+  }
+
   /**
    * Re-render primary subtitle chunks when background batch completes or user edits chunks.
    * - force: false -> defer while pointer is hovering/viewing popup (`_pendingChunkRefresh = true`)
@@ -646,9 +694,14 @@ export class SubtitleOverlay {
 
   updateSettings(settings) {
     const prevChunkEnabled = Boolean(this._settings?.chunkEnabled);
+    const prevPrimaryHidden = Boolean(this._settings?.primary?.hidden);
     this._settings = settings;
     if (prevChunkEnabled && !settings?.chunkEnabled) {
       this.dismissHover({ resume: false });
+    } else if (!prevPrimaryHidden && settings?.primary?.hidden && this._dragSlot !== 'primary') {
+      this._pointerInZone = false;
+      this._hoveredWordEl = null;
+      this.dismissHover({ resume: true });
     }
     this._renderSlot('primary');
     this._renderSlot('secondary');
@@ -747,7 +800,20 @@ export class SubtitleOverlay {
     if (cfg.hidden && !isDraggable) {
       layer.el.classList.add('is-hidden');
       layer.el.classList.remove('is-chunk-interactive', 'is-replay-clickable');
-      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      if (slot === 'primary') {
+        this._renderedPrimaryChunks = [];
+        if (
+          this._pointerInZone ||
+          this._hoverZonePaused ||
+          this._activeChunkIdx >= 0 ||
+          this._activeWordMode ||
+          (this._popup && this._popup.isVisible())
+        ) {
+          this._pointerInZone = false;
+          this._hoveredWordEl = null;
+          this.dismissHover({ resume: true });
+        }
+      }
       return;
     }
 
@@ -786,10 +852,25 @@ export class SubtitleOverlay {
       const tokens = mapChunksToTokens(formatted, chunks);
       layer.textEl.textContent = '';
       const frag = document.createDocumentFragment();
-      for (const tok of tokens) {
+      for (let ti = 0; ti < tokens.length; ti++) {
+        const tok = tokens[ti];
         if (tok.isWord || tok.isChunkMember) {
           const span = document.createElement('span');
-          span.className = tok.isChunkMember ? 'dlp-tok is-chunk-member' : 'dlp-tok';
+          const classes = ['dlp-tok'];
+          if (tok.isChunkMember) {
+            classes.push('is-chunk-member');
+            if (tok.chunkIndex >= 0) {
+              const prev = ti > 0 ? tokens[ti - 1] : null;
+              const next = ti + 1 < tokens.length ? tokens[ti + 1] : null;
+              if (prev && prev.isChunkMember && prev.chunkIndex === tok.chunkIndex && !prev.text.includes('\n')) {
+                classes.push('is-chunk-join-left');
+              }
+              if (next && next.isChunkMember && next.chunkIndex === tok.chunkIndex && !next.text.includes('\n')) {
+                classes.push('is-chunk-join-right');
+              }
+            }
+          }
+          span.className = classes.join(' ');
           span.textContent = tok.text;
           if (tok.isWord) {
             span.dataset.word = tok.text;

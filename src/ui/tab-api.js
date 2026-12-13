@@ -2,7 +2,13 @@
 // with independent Gemini API key & model configs, external API key link,
 // eye masking toggle, AI Chunk preprocessing/search-tab/cache controls, and guidance boxes.
 
-import { CHUNK_MODELS, GEMINI_MODELS } from '../storage/settings.js';
+import {
+  CHUNK_CATEGORY_KEYS,
+  CHUNK_MODELS,
+  DEFAULT_CHUNK_FILTER,
+  GEMINI_MODELS,
+  sanitizeChunkFilter,
+} from '../storage/settings.js';
 import { t } from '../core/i18n.js';
 
 const AI_STUDIO_KEY_URL = 'https://aistudio.google.com/apikey';
@@ -101,6 +107,30 @@ function createTipParagraph(title, body, { warn = false } = {}) {
   return p;
 }
 
+function createChevronIconSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2.2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'dlp-filter-chevron');
+  const poly = document.createElementNS(ns, 'polyline');
+  poly.setAttribute('points', '6 9 12 15 18 9');
+  svg.appendChild(poly);
+  return svg;
+}
+
+function getFilterPresetLabel(preset) {
+  if (preset === 'all') return t('apiChunkFilterPresetAll', [], 'All');
+  if (preset === 'immersion') return t('apiChunkFilterPresetImmersion', [], 'Immersion');
+  if (preset === 'minimal') return t('apiChunkFilterPresetMinimal', [], 'Core Idioms');
+  return t('apiChunkFilterPresetCustom', [], 'Custom');
+}
+
 export class ApiTab {
   constructor({
     onSaveApiConfig,
@@ -108,6 +138,7 @@ export class ApiTab {
     onRunAiSync,
     onSaveChunkConfig,
     onUpdateChunkOptions,
+    onSaveChunkFilter,
     onClearChunkCache,
     onContinueChunkAnalysis,
     onReanalyzeEpisode,
@@ -117,11 +148,15 @@ export class ApiTab {
     this._onRunAiSync = onRunAiSync;
     this._onSaveChunkConfig = onSaveChunkConfig;
     this._onUpdateChunkOptions = onUpdateChunkOptions;
+    this._onSaveChunkFilter = onSaveChunkFilter;
     this._onClearChunkCache = onClearChunkCache;
     this._onContinueChunkAnalysis = onContinueChunkAnalysis;
     this._onReanalyzeEpisode = onReanalyzeEpisode;
     this._continuingChunk = false;
     this._reanalyzingChunk = false;
+    this._filterAccordionOpen = false;
+    this._filterPresetBtns = {};
+    this._filterCatChecks = {};
 
     this._activeSubtab = 'sync';
     this._subtabs = {};
@@ -579,6 +614,131 @@ export class ApiTab {
       tabModeField
     );
 
+    // Card 3: 청크 표시 필터 (independent card directly above guidance tip box)
+    const filterCard = document.createElement('section');
+    filterCard.className = 'dlp-card';
+
+    const filterHeader = document.createElement('div');
+    filterHeader.className = 'dlp-card-header';
+    const filterTitle = document.createElement('div');
+    filterTitle.className = 'dlp-card-title';
+    filterTitle.textContent = t('apiChunkFilterTitle', [], 'Chunk Display Filter');
+    this._filterPresetBadge = document.createElement('span');
+    this._filterPresetBadge.className = 'dlp-card-tag dlp-filter-badge';
+    this._filterPresetBadge.textContent = getFilterPresetLabel(DEFAULT_CHUNK_FILTER.preset);
+    filterHeader.append(filterTitle, this._filterPresetBadge);
+
+    const presetSeg = document.createElement('div');
+    presetSeg.className = 'dlp-segmented dlp-segmented-3';
+    const presetDefs = [
+      { id: 'all', label: t('apiChunkFilterPresetAll', [], 'All') },
+      { id: 'immersion', label: t('apiChunkFilterPresetImmersion', [], 'Immersion') },
+      { id: 'minimal', label: t('apiChunkFilterPresetMinimal', [], 'Core Idioms') },
+    ];
+    for (const p of presetDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dlp-seg-btn';
+      btn.textContent = p.label;
+      btn.addEventListener('click', () => {
+        if (this._onSaveChunkFilter) {
+          this._onSaveChunkFilter({ preset: p.id });
+        }
+      });
+      this._filterPresetBtns[p.id] = btn;
+      presetSeg.appendChild(btn);
+    }
+
+    // Collapsible category details accordion (default collapsed)
+    this._filterAccordionBtn = document.createElement('button');
+    this._filterAccordionBtn.type = 'button';
+    this._filterAccordionBtn.className = 'dlp-filter-accordion-btn';
+    this._filterAccordionBtn.setAttribute('aria-expanded', 'false');
+
+    const accLabel = document.createElement('span');
+    accLabel.textContent = t('apiChunkFilterDetailToggle', [], 'Category Filter Details');
+    const accRight = document.createElement('span');
+    accRight.className = 'dlp-filter-accordion-right';
+    this._filterCountEl = document.createElement('span');
+    this._filterCountEl.className = 'dlp-filter-count';
+    this._filterCountEl.textContent = '3/4';
+    accRight.append(this._filterCountEl, createChevronIconSvg());
+    this._filterAccordionBtn.append(accLabel, accRight);
+
+    this._filterAccordionBody = document.createElement('div');
+    this._filterAccordionBody.className = 'dlp-filter-accordion-body';
+
+    this._filterAccordionBtn.addEventListener('click', () => {
+      this._filterAccordionOpen = !this._filterAccordionOpen;
+      this._filterAccordionBtn.classList.toggle('is-open', this._filterAccordionOpen);
+      this._filterAccordionBtn.setAttribute('aria-expanded', String(this._filterAccordionOpen));
+      this._filterAccordionBody.classList.toggle('is-open', this._filterAccordionOpen);
+    });
+
+    const catDefs = [
+      {
+        key: 'idiom_phrasal',
+        title: t('apiChunkFilterCatIdiomTitle', [], 'Phrasal Verbs & Idioms'),
+        desc: t('apiChunkFilterCatIdiomDesc', [], 'e.g. put up with, worth a shot, make sense'),
+      },
+      {
+        key: 'spoken_expr',
+        title: t('apiChunkFilterCatSpokenTitle', [], 'Spoken Expressions & Compounds'),
+        desc: t('apiChunkFilterCatSpokenDesc', [], 'e.g. Fair enough, Beats me, frowny-face'),
+      },
+      {
+        key: 'cultural_icon',
+        title: t('apiChunkFilterCatCulturalTitle', [], 'Cultural Icons & Real People'),
+        desc: t('apiChunkFilterCatCulturalDesc', [], 'e.g. Albert Einstein, Shakespeare'),
+      },
+      {
+        key: 'advanced_vocab',
+        title: t('apiChunkFilterCatVocabTitle', [], 'Advanced Vocabulary (B2+/C1)'),
+        desc: t('apiChunkFilterCatVocabDesc', [], 'e.g. splintery, chandelier, grenade'),
+      },
+    ];
+
+    for (const def of catDefs) {
+      const row = document.createElement('label');
+      row.className = 'dlp-check-row dlp-filter-check-row';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = Boolean(DEFAULT_CHUNK_FILTER.categories[def.key]);
+      chk.addEventListener('change', () => {
+        if (this._onSaveChunkFilter) {
+          this._onSaveChunkFilter({ categories: { [def.key]: chk.checked } });
+        }
+      });
+      const textWrap = document.createElement('span');
+      textWrap.className = 'dlp-filter-check-text';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'dlp-filter-check-title';
+      titleSpan.textContent = def.title;
+      const descSpan = document.createElement('span');
+      descSpan.className = 'dlp-checkbox-desc';
+      descSpan.textContent = def.desc;
+      textWrap.append(titleSpan, descSpan);
+      row.append(chk, textWrap);
+      this._filterCatChecks[def.key] = chk;
+      this._filterAccordionBody.appendChild(row);
+    }
+
+    const filterHint = document.createElement('div');
+    filterHint.className = 'dlp-api-desc';
+    filterHint.textContent = t(
+      'apiChunkFilterFreeHint',
+      [],
+      'Instant 0ms filter with zero API calls. Alt+hover user chunks are always kept.'
+    );
+
+    filterCard.append(
+      filterHeader,
+      presetSeg,
+      this._filterAccordionBtn,
+      this._filterAccordionBody,
+      filterHint
+    );
+
     // Bottom 4-paragraph guidance box
     const tip = document.createElement('div');
     tip.className = 'dlp-tip-box';
@@ -589,7 +749,11 @@ export class ApiTab {
       ),
       createTipParagraph(
         t('apiChunkTipHoverTitle', [], 'Hover Lookup Tips'),
-        t('apiChunkTipHoverBody', [], 'Alt(Option)+hover looks up words; Shift+hover removes chunks.')
+        t(
+          'apiChunkTipHoverBody',
+          [],
+          'Alt(Option)+hover looks up words; Shift+hover removes chunks; Ctrl+hover clears cache to re-analyze.'
+        )
       ),
       createTipParagraph(
         t('apiChunkTipFallbackTitle', [], 'Isolated Key · Fallback'),
@@ -602,7 +766,7 @@ export class ApiTab {
       )
     );
 
-    list.append(chunkCard, optCard, tip);
+    list.append(chunkCard, optCard, filterCard, tip);
     return list;
   }
 
@@ -962,5 +1126,26 @@ export class ApiTab {
     const isReuse = chunkCfg.searchTabMode !== 'new';
     this._tabReuseBtn.classList.toggle('is-active', isReuse);
     this._tabNewBtn.classList.toggle('is-active', !isReuse);
+
+    // Sync Chunk Display Filter card
+    const chunkFilter = sanitizeChunkFilter(settings.chunkFilter);
+    if (this._filterPresetBadge) {
+      this._filterPresetBadge.textContent = getFilterPresetLabel(chunkFilter.preset);
+      this._filterPresetBadge.classList.toggle('is-custom', chunkFilter.preset === 'custom');
+    }
+    for (const [presetId, btn] of Object.entries(this._filterPresetBtns)) {
+      btn.classList.toggle('is-active', chunkFilter.preset === presetId);
+    }
+    let enabledCount = 0;
+    for (const key of CHUNK_CATEGORY_KEYS) {
+      const on = Boolean(chunkFilter.categories[key]);
+      if (on) enabledCount += 1;
+      if (this._filterCatChecks[key]) {
+        this._filterCatChecks[key].checked = on;
+      }
+    }
+    if (this._filterCountEl) {
+      this._filterCountEl.textContent = `${enabledCount}/${CHUNK_CATEGORY_KEYS.length}`;
+    }
   }
 }

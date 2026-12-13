@@ -22,8 +22,9 @@ function createSparkleIconSvg() {
 }
 
 export class ChunkCachePrompt {
-  constructor({ root }) {
+  constructor({ root, onRestorePlayerFocus = null }) {
     this._root = root;
+    this._onRestorePlayerFocus = onRestorePlayerFocus;
     this._resolver = null;
     this._keyHandler = null;
 
@@ -131,7 +132,7 @@ export class ChunkCachePrompt {
     this._bodyEl.textContent = t(
       'chunkPromptBody',
       [String(cachedCount), String(safeTotal)],
-      'Found cached AI chunks for this episode (AI $1 / $2).\nHow would you like to proceed?'
+      'Found cached AI chunks for this episode (AI $1 / $2). How would you like to proceed?'
     );
     this._backdrop.classList.add('is-visible');
 
@@ -161,6 +162,20 @@ export class ChunkCachePrompt {
 
   _finish(action) {
     const dontAskAgain = Boolean(this._dontAskCheckbox.checked);
+    // Blur focused control inside Shadow DOM before hiding so Space/Enter never re-triggers modal buttons
+    try {
+      const rootNode = this._root && typeof this._root.getRootNode === 'function'
+        ? this._root.getRootNode()
+        : null;
+      if (rootNode && rootNode.activeElement && typeof rootNode.activeElement.blur === 'function') {
+        rootNode.activeElement.blur();
+      }
+      for (const btn of this._backdrop.querySelectorAll('button, input')) {
+        if (typeof btn.blur === 'function') btn.blur();
+      }
+    } catch {
+      // Ignore
+    }
     this._backdrop.classList.remove('is-visible');
     if (this._keyHandler) {
       window.removeEventListener('keydown', this._keyHandler, true);
@@ -168,6 +183,9 @@ export class ChunkCachePrompt {
     }
     const resolve = this._resolver;
     this._resolver = null;
+    if (this._onRestorePlayerFocus) {
+      this._onRestorePlayerFocus();
+    }
     if (resolve) {
       resolve({ action, dontAskAgain });
     }

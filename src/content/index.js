@@ -9,6 +9,7 @@ import {
   CHUNK_PRIORITY_TIMEOUT_MS,
   buildChunkHighlightsPayload,
   computeChunkSourceStats,
+  filterChunksBySettings,
   isEnglishSubtitleTrack,
   mergeAiChunksWithUserChunks,
   planSlidingWindowBatch,
@@ -157,6 +158,7 @@ class NetflixLanguagePlayerApp {
     this._chunkMissingKeyNotified = false;
     this._lastChunkEnabled = false;
     this._lastChunkApiSig = '';
+    this._lastChunkFilterSig = '';
     this._lastChunkCheckIdx = -2;
     this._hoverPausedByChunk = false;
   }
@@ -174,6 +176,7 @@ class NetflixLanguagePlayerApp {
     this._lastEnabled = this.isEnabled();
     this._lastChunkEnabled = Boolean(this.settings.get().chunkEnabled);
     this._lastChunkApiSig = this._getChunkApiSignature(this.settings.get());
+    this._lastChunkFilterSig = this._getChunkFilterSignature(this.settings.get());
     this.adapter.setNativeSuppression(this._lastEnabled);
     this.adapter.setAiSyncEnabled(Boolean(this.settings.get().aiSync?.enabled));
     this._syncPreferencesToAdapter();
@@ -224,10 +227,21 @@ class NetflixLanguagePlayerApp {
 
       const nextChunkEnabled = Boolean(nextSettings.chunkEnabled);
       const nextChunkApiSig = this._getChunkApiSignature(nextSettings);
+      const nextChunkFilterSig = this._getChunkFilterSignature(nextSettings);
       const chunkToggled = nextChunkEnabled !== this._lastChunkEnabled;
       const chunkApiChanged = nextChunkApiSig !== this._lastChunkApiSig;
+      const chunkFilterChanged = nextChunkFilterSig !== this._lastChunkFilterSig;
       this._lastChunkEnabled = nextChunkEnabled;
       this._lastChunkApiSig = nextChunkApiSig;
+      this._lastChunkFilterSig = nextChunkFilterSig;
+
+      if (chunkFilterChanged) {
+        // 0ms client-side filter update — zero API calls, instant overlay + side panel sync
+        this._chunkRevision += 1;
+        if (this.ui && typeof this.ui.refreshChunks === 'function') {
+          this.ui.refreshChunks({ force: true });
+        }
+      }
 
       if (chunkApiChanged) {
         this._chunkAuthError = false;
@@ -394,7 +408,7 @@ class NetflixLanguagePlayerApp {
         };
 
     const chunkHighlights = chunkEnabled
-      ? buildChunkHighlightsPayload(primaryCues, this._chunkCache)
+      ? buildChunkHighlightsPayload(primaryCues, this._chunkCache, this.settings.get().chunkFilter)
       : {};
 
     return {
@@ -512,6 +526,12 @@ class NetflixLanguagePlayerApp {
         if (this.ui && typeof this.ui.showToast === 'function') {
           this.ui.showToast(message.message);
         }
+        sendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === 'DLP_REFOCUS_PLAYER') {
+        this._focusVideoPlayer();
         sendResponse({ ok: true });
         return;
       }
@@ -751,8 +771,10 @@ class NetflixLanguagePlayerApp {
           onLookupWord: (payload) => this._handleChunkWordLookup(payload),
           onPromoteWord: (payload) => this._handleChunkPromoteWord(payload),
           onRemoveChunk: (payload) => this._handleChunkRemove(payload),
+          onClearChunkCacheItem: (payload) => this._clearChunkCacheItem(payload),
           onOpenSearch: (payload) => this._handleChunkOpenSearch(payload),
           onReplayCue: (cue) => this.playSingleCueReplay(cue),
+          onRestorePlayerFocus: () => this._focusVideoPlayer(),
         });
         this._syncUi();
         if (this.settings.get().chunkEnabled && this.isPlaybackActive()) {
@@ -953,6 +975,8 @@ class NetflixLanguagePlayerApp {
       this.handleToggleCurrentBookmark();
     } else if (action === 'toggleBookmarkFilter') {
       this.handleToggleBookmarkFilter();
+    } else if (action === 'toggleChunk') {
+      this.handleToggleChunkMode();
     } else if (action === 'togglePrimaryHide') {
       this.handleToggleSubtitleHide('primary');
     } else if (action === 'toggleSecondaryHide') {
@@ -1072,10 +1096,25 @@ class NetflixLanguagePlayerApp {
     }
   }
 
+  async handleToggleChunkMode() {
+    const next = !Boolean(this.settings.get().chunkEnabled);
+    await this.settings.update({ chunkEnabled: next });
+    this._focusVideoPlayer();
+  }
+
   async handleToggleSubtitleHide(slot) {
     const current = Boolean(this.settings.get()[slot]?.hidden);
     const next = !current;
+    if (slot === 'primary' && next) {
+      if (this.ui && typeof this.ui.dismissHover === 'function') {
+        this.ui.dismissHover({ resume: true });
+      }
+      this._hoverPausedByChunk = false;
+    }
     await this.settings.updateTrack(slot, { hidden: next });
+    if (slot === 'primary' && next) {
+      this._focusVideoPlayer();
+    }
     const label =
       slot === 'primary'
         ? t('slotPrimary', undefined, 'Primary')
@@ -1299,6 +1338,33 @@ class NetflixLanguagePlayerApp {
     return `${cfg.apiKey || ''}|${cfg.model || ''}|${cfg.autoPreprocess !== false ? '1' : '0'}`;
   }
 
+  _getChunkFilterSignature(s) {
+    const cats = s?.chunkFilter?.categories || {};
+    return `${cats.idiom_phrasal !== false ? '1' : '0'}${cats.spoken_expr !== false ? '1' : '0'}${cats.cultural_icon !== false ? '1' : '0'}${cats.advanced_vocab ? '1' : '0'}`;
+  }
+
+  _focusVideoPlayer() {
+    if (!this.isPlaybackActive()) return;
+    try {
+      const active = document.activeElement;
+      if (active && active !== document.body && typeof active.blur === 'function') {
+        active.blur();
+      }
+      const target =
+        document.querySelector('[data-uia="player"]') ||
+        document.querySelector('.watch-video--player-view') ||
+        this.clock.getVideo();
+      if (target && typeof target.focus === 'function') {
+        if (!target.hasAttribute('tabindex')) {
+          target.setAttribute('tabindex', '-1');
+        }
+        target.focus({ preventScroll: true });
+      }
+    } catch {
+      // Ignore focus errors
+    }
+  }
+
   _getCurrentTrackKey() {
     const track = this.adapter.getState().primary?.track;
     if (!track) return '';
@@ -1512,7 +1578,7 @@ class NetflixLanguagePlayerApp {
 
     const entry = this._chunkCache.get(cueId);
     if (entry && Array.isArray(entry.chunks)) {
-      return entry.chunks;
+      return filterChunksBySettings(entry.chunks, s.chunkFilter);
     }
 
     // Block on-the-fly local fallback while rewatch modal is active or in read-only cache mode
@@ -1538,7 +1604,7 @@ class NetflixLanguagePlayerApp {
         this._chunkCache.set(cueId, { source: 'fallback', chunks: fb });
         this._chunkRevision += 1;
         this._pushStateToSidePanel();
-        return fb;
+        return filterChunksBySettings(fb, s.chunkFilter);
       }
     }
     return [];
@@ -1740,12 +1806,27 @@ class NetflixLanguagePlayerApp {
       return;
     }
 
+    const resumePlaybackAfterPrompt = () => {
+      if (!shouldResumeAfterPrompt) return;
+      // Resume unconditionally (ignoring stale isPaused() lag) + 220ms safety recheck
+      this.clock.resume();
+      setTimeout(() => {
+        if (
+          !this._chunkPromptActiveKey &&
+          !this._hoverPausedByChunk &&
+          this.isPlaybackActive() &&
+          this.clock.isPaused()
+        ) {
+          this.clock.resume();
+        }
+      }, 220);
+    };
+
     if (choice.action === 'cacheOnly') {
       this._chunkContinueKeys.delete(hydrateKey);
       this._chunkReadOnlyKeys.add(hydrateKey);
-      if (shouldResumeAfterPrompt && this.clock.isPaused()) {
-        this.clock.resume();
-      }
+      resumePlaybackAfterPrompt();
+      this._focusVideoPlayer();
       if (this.ui && typeof this.ui.refreshChunks === 'function') {
         this.ui.refreshChunks({ force: false });
       }
@@ -1770,23 +1851,21 @@ class NetflixLanguagePlayerApp {
         this.ui.refreshChunks({ force: true });
       }
       this._pushStateToSidePanel();
-      if (shouldResumeAfterPrompt && this.clock.isPaused()) {
-        this.clock.resume();
-      }
-      this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
+      resumePlaybackAfterPrompt();
+      this._focusVideoPlayer();
+      this._maybeRunChunkPipeline({ force: true, forceGenerate: true, justResolvedPrompt: true });
       return;
     }
 
     // choice.action === 'continue'
     this._chunkReadOnlyKeys.delete(hydrateKey);
     this._chunkContinueKeys.add(hydrateKey);
-    if (shouldResumeAfterPrompt && this.clock.isPaused()) {
-      this.clock.resume();
-    }
-    this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
+    resumePlaybackAfterPrompt();
+    this._focusVideoPlayer();
+    this._maybeRunChunkPipeline({ force: true, forceGenerate: true, justResolvedPrompt: true });
   }
 
-  async _maybeRunChunkPipeline({ force = false, forceGenerate = false } = {}) {
+  async _maybeRunChunkPipeline({ force = false, forceGenerate = false, justResolvedPrompt = false } = {}) {
     const s = this.settings.get();
     if (!s.enabled || !s.chunkEnabled || !this.isPlaybackActive()) return;
 
@@ -1902,7 +1981,12 @@ class NetflixLanguagePlayerApp {
           }
         };
 
-        if (!this.clock.isPaused() && !this._hoverPausedByChunk && !this._chunkPromptActiveKey) {
+        if (
+          !justResolvedPrompt &&
+          !this.clock.isPaused() &&
+          !this._hoverPausedByChunk &&
+          !this._chunkPromptActiveKey
+        ) {
           pausedForPriority = true;
           this.clock.pause();
           guardTimer = setTimeout(() => {
@@ -2136,6 +2220,65 @@ class NetflixLanguagePlayerApp {
     this._chunkRevision += 1;
     await this._persistCurrentChunkCache();
     this._pushStateToSidePanel();
+  }
+
+  async _clearChunkCacheItem({ cue, chunk, word }) {
+    if (!cue) return;
+    const cueId = cue.id || '';
+
+    // 1. Remove targeted chunk from cue cache & persist
+    if (chunk && cueId) {
+      const existing = this._chunkCache.get(cueId);
+      const existingChunks = existing && Array.isArray(existing.chunks) ? existing.chunks : [];
+      const nextChunks = removeChunkFromCueChunks(existingChunks, chunk);
+      this._chunkCache.set(cueId, { source: 'ai', chunks: nextChunks });
+      this._chunkRevision += 1;
+      await this._persistCurrentChunkCache();
+      this._pushStateToSidePanel();
+    }
+
+    // 2. Purge word meaning cache + negative cooldown cache for exact cue and wildcard words
+    const normSet = new Set();
+    const collectWords = (raw) => {
+      const parts = String(raw || '')
+        .replace(/[’‘`]/g, "'")
+        .split(/[^A-Za-z0-9'-]+/)
+        .map((w) => w.trim().toLowerCase().replace(/^[^a-z0-9'-]+|[^a-z0-9'-]+$/gi, ''))
+        .filter(Boolean);
+      for (const p of parts) normSet.add(p);
+    };
+    collectWords(word);
+    if (chunk) {
+      collectWords(chunk.surface);
+      collectWords(chunk.baseForm);
+    }
+
+    for (const norm of normSet) {
+      if (cueId) {
+        const exactKey = `${cueId}|${norm}`;
+        this._wordMeaningCache.delete(exactKey);
+        this._wordMeaningInFlight.delete(exactKey);
+        this._wordLookupFailedUntil.delete(exactKey);
+      }
+      const suffix = `|${norm}`;
+      for (const key of Array.from(this._wordMeaningCache.keys())) {
+        if (key.endsWith(suffix)) this._wordMeaningCache.delete(key);
+      }
+      for (const key of Array.from(this._wordLookupFailedUntil.keys())) {
+        if (key.endsWith(suffix)) this._wordLookupFailedUntil.delete(key);
+      }
+    }
+
+    const displayLabel = String(chunk?.surface || word || '').trim();
+    if (displayLabel && this.ui && typeof this.ui.showToast === 'function') {
+      this.ui.showToast(
+        t(
+          'toastChunkCacheItemCleared',
+          [displayLabel],
+          `Cleared chunk cache for "${displayLabel}" — Alt+hover to re-analyze`
+        )
+      );
+    }
   }
 
   _handleChunkOpenSearch({ term, mode, url }) {

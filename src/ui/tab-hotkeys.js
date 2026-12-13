@@ -22,6 +22,12 @@ function getActionGroups() {
       ],
     },
     {
+      heading: t('hkGroupChunk', undefined, 'AI Chunk'),
+      items: [
+        { key: 'toggleChunk', label: t('hkToggleChunk', undefined, 'AI Chunk Mode On/Off') },
+      ],
+    },
+    {
       heading: t('hkGroupHide', undefined, 'Hide Subtitles'),
       items: [
         { key: 'togglePrimaryHide', label: t('hkTogglePrimaryHide', undefined, 'Hide Primary On/Off') },

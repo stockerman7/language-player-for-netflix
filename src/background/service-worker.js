@@ -271,20 +271,40 @@ chrome.commands.onCommand.addListener((command, tab) => {
 // Active Side Panel ports per tabId so triggers and shortcuts can toggle open/close per Netflix tab.
 const sidePanelPorts = new Map(); // tabId -> Set<chrome.runtime.Port>
 
+function refocusTabPlayer(tabId, { delayed = false } = {}) {
+  if (typeof tabId !== 'number') return;
+  const send = () => {
+    try {
+      chrome.tabs.sendMessage(tabId, { type: 'DLP_REFOCUS_PLAYER' }).catch(() => {});
+    } catch {
+      // Tab may have closed or have no content script
+    }
+  };
+  send();
+  if (delayed) {
+    setTimeout(send, 160);
+  }
+}
+
 function registerSidePanelPort(tabId, port) {
   if (typeof tabId !== 'number') return;
   let set = sidePanelPorts.get(tabId);
+  const wasClosed = !set || set.size === 0;
   if (!set) {
     set = new Set();
     sidePanelPorts.set(tabId, set);
   }
   set.add(port);
+  if (wasClosed) {
+    refocusTabPlayer(tabId, { delayed: true });
+  }
 }
 
 function unregisterSidePanelPort(port) {
   for (const [tabId, set] of sidePanelPorts.entries()) {
     if (set.delete(port) && set.size === 0) {
       sidePanelPorts.delete(tabId);
+      refocusTabPlayer(tabId, { delayed: true });
     }
   }
 }
@@ -334,6 +354,7 @@ function toggleSidePanelForTab(tabId, url) {
   return (async () => {
     try {
       await openPromise;
+      refocusTabPlayer(tabId, { delayed: true });
       return { ok: true, action: 'opened' };
     } catch (err) {
       return {

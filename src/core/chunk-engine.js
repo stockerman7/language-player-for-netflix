@@ -12,6 +12,22 @@ export const CHUNK_WINDOW_REFILL_AHEAD = 20;
 export const CHUNK_MIN_BATCH_INTERVAL_MS = 4300;
 export const CHUNK_PRIORITY_RADIUS = 5;
 
+export const CHUNK_CATEGORIES = [
+  'idiom_phrasal',
+  'spoken_expr',
+  'cultural_icon',
+  'advanced_vocab',
+];
+export const DEFAULT_CHUNK_CATEGORY = 'idiom_phrasal';
+const CHUNK_CATEGORY_SET = new Set(CHUNK_CATEGORIES);
+
+export function normalizeChunkCategory(category) {
+  if (typeof category === 'string' && CHUNK_CATEGORY_SET.has(category)) {
+    return category;
+  }
+  return DEFAULT_CHUNK_CATEGORY;
+}
+
 export const CHUNK_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -29,12 +45,16 @@ export const CHUNK_RESPONSE_SCHEMA = {
                 surface: { type: 'string' },
                 baseForm: { type: 'string' },
                 meaningEn: { type: 'string' },
+                category: {
+                  type: 'string',
+                  enum: CHUNK_CATEGORIES,
+                },
                 subChunks: {
                   type: 'array',
                   items: { type: 'string' },
                 },
               },
-              required: ['surface', 'baseForm', 'meaningEn'],
+              required: ['surface', 'baseForm', 'meaningEn', 'category'],
             },
           },
         },
@@ -232,17 +252,19 @@ export function buildChunkBatchPrompt(cues) {
     'You are an English language-learning assistant analyzing TV/movie subtitles.',
     'Extract high-value learning chunks from each subtitle line into JSON {"items": [...]}.',
     '',
-    'Include ONLY these 4 categories:',
-    '(A) Key multi-word chunks: phrasal verbs (e.g., "put up with", "figure out", separable like "turn that bathtub into" -> baseForm "turn into"), idioms ("worth a shot", "on the house"), natural collocations ("make sense").',
-    '(B) Short spoken expressions/exclamations worth memorizing whole ("It\'s stuck", "What the hell", "Fair enough", "No wonder", "Beats me").',
-    '(C) Real-world celebrities, historical figures, or pop-culture icons ("Albert Einstein", "Shakespeare") -> full name as 1 chunk, 1-line English identity summary in meaningEn, subChunks: [].',
-    '(D) Up to 1-2 notable/uncommon concrete nouns or B2+/C1 vocabulary words per line ("grenade", "splintery", "chandelier").',
+    'Include ONLY these 4 categories (tag EVERY chunk with exact "category"):',
+    '(A) category="idiom_phrasal": phrasal verbs (e.g., "put up with", "figure out", separable like "turn that bathtub into" -> baseForm "turn into", "took the tiara off" -> baseForm "take off"), idioms ("worth a shot", "on the house"), natural collocations ("make sense").',
+    '(B) category="spoken_expr": short spoken expressions/exclamations worth memorizing whole ("It\'s stuck", "What the hell", "Fair enough", "No wonder", "Beats me") AND vivid spoken hyphenated compounds ("frowny-face", "half-baked", "mind-blowing", "dead-end").',
+    '(C) category="cultural_icon": real-world celebrities, historical figures, or pop-culture icons ("Albert Einstein", "Shakespeare") -> full name as 1 chunk, 1-line English identity summary in meaningEn, subChunks: [].',
+    '(D) category="advanced_vocab": up to 1-2 notable/uncommon concrete nouns or B2+/C1 vocabulary words per line ("grenade", "splintery", "chandelier").',
     '',
     'Strict rules:',
-    '- EXCLUDE basic everyday words ("dad", "hotel", "look"), basic grammar ("I am", "in the"), and ordinary fictional character names ("Haley", "Luke").',
+    '- EXCLUDE basic everyday words ("dad", "hotel", "look"), simple fillers ("Oh", "Yeah", "Um"), basic grammar ("I am", "in the"), and ordinary fictional character names ("Haley", "Luke").',
+    '- NEVER merge comma-separated list items into one chunk (e.g., for "intuition, savvy, and cunning", extract individual worthy terms separately — never combine across commas).',
     '- EXCLUDE stage directions like [music], (SIGHS), sound effects.',
     '- "surface" MUST be an exact substring from the subtitle line without stray leading/trailing articles/determiners (e.g. never "beats the", use "beats").',
     '- "meaningEn" MUST be a crisp 1-line English explanation (max 14 words).',
+    '- "category" MUST be one of: "idiom_phrasal", "spoken_expr", "cultural_icon", "advanced_vocab".',
     '- "subChunks": 0 to 2 useful smaller sub-expressions/words to look up, or [] if none.',
     '- TOKEN SAVING: Completely OMIT any cueId that has NO noteworthy chunks from the "items" array.',
     '',
@@ -338,6 +360,7 @@ export function parseChunkBatchResponse(rawText, requestedCueIds = []) {
         baseForm,
         meaningEn,
         subChunks,
+        category: normalizeChunkCategory(c.category),
         source: 'ai',
       });
     }
@@ -524,21 +547,170 @@ function splitCleanWords(phrase) {
     .filter(Boolean);
 }
 
+const IRREGULAR_LEMMA_MAP = (() => {
+  const groups = [
+    ['be', 'am', 'is', 'are', 'was', 'were', 'been', 'being'],
+    ['have', 'has', 'had', 'having'],
+    ['do', 'does', 'did', 'done', 'doing'],
+    ['go', 'goes', 'went', 'gone', 'going'],
+    ['get', 'gets', 'got', 'gotten', 'getting'],
+    ['take', 'takes', 'took', 'taken', 'taking'],
+    ['make', 'makes', 'made', 'making'],
+    ['give', 'gives', 'gave', 'given', 'giving'],
+    ['come', 'comes', 'came', 'coming'],
+    ['see', 'sees', 'saw', 'seen', 'seeing'],
+    ['put', 'puts', 'putting'],
+    ['set', 'sets', 'setting'],
+    ['cut', 'cuts', 'cutting'],
+    ['let', 'lets', 'letting'],
+    ['shut', 'shuts', 'shutting'],
+    ['hit', 'hits', 'hitting'],
+    ['bring', 'brings', 'brought', 'bringing'],
+    ['buy', 'buys', 'bought', 'buying'],
+    ['catch', 'catches', 'caught', 'catching'],
+    ['think', 'thinks', 'thought', 'thinking'],
+    ['fight', 'fights', 'fought', 'fighting'],
+    ['teach', 'teaches', 'taught', 'teaching'],
+    ['break', 'breaks', 'broke', 'broken', 'breaking'],
+    ['blow', 'blows', 'blew', 'blown', 'blowing'],
+    ['draw', 'draws', 'drew', 'drawn', 'drawing'],
+    ['drive', 'drives', 'drove', 'driven', 'driving'],
+    ['eat', 'eats', 'ate', 'eaten', 'eating'],
+    ['fall', 'falls', 'fell', 'fallen', 'falling'],
+    ['feel', 'feels', 'felt', 'feeling'],
+    ['find', 'finds', 'found', 'finding'],
+    ['fly', 'flies', 'flew', 'flown', 'flying'],
+    ['forget', 'forgets', 'forgot', 'forgotten', 'forgetting'],
+    ['freeze', 'freezes', 'froze', 'frozen', 'freezing'],
+    ['grow', 'grows', 'grew', 'grown', 'growing'],
+    ['hang', 'hangs', 'hung', 'hanging'],
+    ['hear', 'hears', 'heard', 'hearing'],
+    ['hide', 'hides', 'hid', 'hidden', 'hiding'],
+    ['hold', 'holds', 'held', 'holding'],
+    ['keep', 'keeps', 'kept', 'keeping'],
+    ['know', 'knows', 'knew', 'known', 'knowing'],
+    ['lay', 'lays', 'laid', 'laying'],
+    ['lead', 'leads', 'led', 'leading'],
+    ['leave', 'leaves', 'left', 'leaving'],
+    ['lose', 'loses', 'lost', 'losing'],
+    ['mean', 'means', 'meant', 'meaning'],
+    ['meet', 'meets', 'met', 'meeting'],
+    ['pay', 'pays', 'paid', 'paying'],
+    ['ride', 'rides', 'rode', 'ridden', 'riding'],
+    ['ring', 'rings', 'rang', 'rung', 'ringing'],
+    ['rise', 'rises', 'rose', 'risen', 'rising'],
+    ['run', 'runs', 'ran', 'running'],
+    ['say', 'says', 'said', 'saying'],
+    ['sell', 'sells', 'sold', 'selling'],
+    ['send', 'sends', 'sent', 'sending'],
+    ['shake', 'shakes', 'shook', 'shaken', 'shaking'],
+    ['shoot', 'shoots', 'shot', 'shooting'],
+    ['show', 'shows', 'showed', 'shown', 'showing'],
+    ['sing', 'sings', 'sang', 'sung', 'singing'],
+    ['sink', 'sinks', 'sank', 'sunk', 'sinking'],
+    ['sit', 'sits', 'sat', 'sitting'],
+    ['sleep', 'sleeps', 'slept', 'sleeping'],
+    ['slide', 'slides', 'slid', 'sliding'],
+    ['speak', 'speaks', 'spoke', 'spoken', 'speaking'],
+    ['spend', 'spends', 'spent', 'spending'],
+    ['spin', 'spins', 'spun', 'spinning'],
+    ['stand', 'stands', 'stood', 'standing'],
+    ['steal', 'steals', 'stole', 'stolen', 'stealing'],
+    ['stick', 'sticks', 'stuck', 'sticking'],
+    ['strike', 'strikes', 'struck', 'striking'],
+    ['swear', 'swears', 'swore', 'sworn', 'swearing'],
+    ['sweep', 'sweeps', 'swept', 'sweeping'],
+    ['swim', 'swims', 'swam', 'swum', 'swimming'],
+    ['swing', 'swings', 'swung', 'swinging'],
+    ['tear', 'tears', 'tore', 'torn', 'tearing'],
+    ['tell', 'tells', 'told', 'telling'],
+    ['throw', 'throws', 'threw', 'thrown', 'throwing'],
+    ['understand', 'understands', 'understood', 'understanding'],
+    ['wake', 'wakes', 'woke', 'woken', 'waking'],
+    ['wear', 'wears', 'wore', 'worn', 'wearing'],
+    ['win', 'wins', 'won', 'winning'],
+    ['write', 'writes', 'wrote', 'written', 'writing'],
+    ['deal', 'deals', 'dealt', 'dealing'],
+    ['dig', 'digs', 'dug', 'digging'],
+    ['drink', 'drinks', 'drank', 'drunk', 'drinking'],
+    ['feed', 'feeds', 'fed', 'feeding'],
+    ['bite', 'bites', 'bit', 'bitten', 'biting'],
+    ['choose', 'chooses', 'chose', 'chosen', 'choosing'],
+    ['light', 'lights', 'lit', 'lighting'],
+    ['shine', 'shines', 'shone', 'shining'],
+  ];
+  const map = new Map();
+  for (const forms of groups) {
+    const lemma = forms[0];
+    for (const f of forms) {
+      map.set(f, lemma);
+    }
+  }
+  return map;
+})();
+
+function isRegularInflection(inflected, base) {
+  if (!inflected || !base || inflected === base) return inflected === base;
+  if (base.length < 2) return false;
+  if (
+    inflected === `${base}s` ||
+    inflected === `${base}es` ||
+    inflected === `${base}ed` ||
+    inflected === `${base}d` ||
+    inflected === `${base}ing`
+  ) {
+    return true;
+  }
+  if (base.endsWith('e') && base.length >= 3) {
+    const stem = base.slice(0, -1);
+    if (inflected === `${stem}ing` || inflected === `${stem}ed` || inflected === `${stem}d`) {
+      return true;
+    }
+  }
+  if (base.endsWith('y') && base.length >= 3) {
+    const stem = base.slice(0, -1);
+    if (inflected === `${stem}ies` || inflected === `${stem}ied`) {
+      return true;
+    }
+  }
+  // Consonant doubling (e.g. stop -> stopped/stopping, tap -> tapped/tapping)
+  const lastChar = base[base.length - 1];
+  if (
+    base.length >= 3 &&
+    /[bcdfghjklmnpqrstvwxz]/.test(lastChar) &&
+    (inflected === `${base}${lastChar}ed` || inflected === `${base}${lastChar}ing`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function wordsRoughlyMatch(tokenClean, targetClean) {
   if (!tokenClean || !targetClean) return false;
   if (tokenClean === targetClean) return true;
-  // Simple plural/past/gerund stem tolerance for 2-part separable verbs
+  const tokLemma = IRREGULAR_LEMMA_MAP.get(tokenClean);
+  const tgtLemma = IRREGULAR_LEMMA_MAP.get(targetClean);
+  if (tokLemma && tgtLemma && tokLemma === tgtLemma) return true;
+  if (tokLemma && tokLemma === targetClean) return true;
+  if (tgtLemma && tgtLemma === tokenClean) return true;
+  if (isRegularInflection(tokenClean, targetClean) || isRegularInflection(targetClean, tokenClean)) {
+    return true;
+  }
+  // Fallback stem tolerance for regular forms
   if (targetClean.length >= 3 && tokenClean.startsWith(targetClean) && tokenClean.length <= targetClean.length + 3) {
     return true;
   }
   return false;
 }
 
+const SEPARABLE_BOUNDARY_RE = /[,;.!?\n]/;
+const COMMA_BOUNDARY_RE = /[,;]/;
+
 /**
  * Map a cue's chunks onto tokenized subtitle text.
  * Supports:
- * 1) Contiguous single- or multi-word chunks (exact word sequence match)
- * 2) Separable 2-part phrasal verbs with 1~2 intervening words (e.g. "turn that bathtub into")
+ * 1) Contiguous single- or multi-word chunks (exact word sequence match; guards comma/semicolon boundaries)
+ * 2) Separable 2-part phrasal verbs with 1~3 intervening words (e.g. "took the tiara off", "turn that bathtub into")
  * Excludes stage directions ([music], (SIGHS)).
  */
 export function mapChunksToTokens(text, chunks = []) {
@@ -558,6 +730,7 @@ export function mapChunksToTokens(text, chunks = []) {
       origIdx,
       words: splitCleanWords(chunk?.surface || chunk?.baseForm || ''),
       baseWords: splitCleanWords(chunk?.baseForm || ''),
+      surfaceHasComma: COMMA_BOUNDARY_RE.test(String(chunk?.surface || '')),
     }))
     .filter((item) => item.words.length > 0)
     .sort((a, b) => {
@@ -569,15 +742,18 @@ export function mapChunksToTokens(text, chunks = []) {
 
   const claimedWordPos = new Set();
 
-  const tryClaimSpan = (startW, endW, chunk, origIdx) => {
+  const tryClaimSpan = (startW, endW, chunk, origIdx, boundaryRe = null) => {
     for (let p = startW; p <= endW; p++) {
       if (claimedWordPos.has(p)) return false;
     }
     const startTokenIdx = wordTokens[startW].idx;
     const endTokenIdx = wordTokens[endW].idx;
-    // Reject spans that cross a stage direction like "[music]"
+    // Reject spans that cross a stage direction like "[music]" or disallowed punctuation boundary
     for (let ti = startTokenIdx; ti <= endTokenIdx; ti++) {
       if (tokens[ti].isStage) return false;
+      if (boundaryRe && ti > startTokenIdx && ti < endTokenIdx && !tokens[ti].isWord) {
+        if (boundaryRe.test(tokens[ti].text)) return false;
+      }
     }
     for (let p = startW; p <= endW; p++) {
       claimedWordPos.add(p);
@@ -600,6 +776,7 @@ export function mapChunksToTokens(text, chunks = []) {
   for (const item of ordered) {
     const targetWords = item.words;
     let matched = false;
+    const contiguousBoundaryRe = item.surfaceHasComma ? null : COMMA_BOUNDARY_RE;
 
     // Pass 1: Contiguous exact word sequence match
     for (let w = 0; w <= wordTokens.length - targetWords.length; w++) {
@@ -610,7 +787,7 @@ export function mapChunksToTokens(text, chunks = []) {
           break;
         }
       }
-      if (ok && tryClaimSpan(w, w + targetWords.length - 1, item.chunk, item.origIdx)) {
+      if (ok && tryClaimSpan(w, w + targetWords.length - 1, item.chunk, item.origIdx, contiguousBoundaryRe)) {
         matched = true;
         break;
       }
@@ -618,7 +795,7 @@ export function mapChunksToTokens(text, chunks = []) {
 
     if (matched) continue;
 
-    // Pass 2: Separable 2-part phrasal verb (verb + 1~2 object words + particle)
+    // Pass 2: Separable 2-part phrasal verb (verb + 1~3 object words + particle, no clause boundary)
     const pairWords = targetWords.length === 2
       ? targetWords
       : item.baseWords.length === 2
@@ -630,11 +807,11 @@ export function mapChunksToTokens(text, chunks = []) {
       for (let w = 0; w < wordTokens.length; w++) {
         if (claimedWordPos.has(w)) continue;
         if (!wordsRoughlyMatch(wordTokens[w].token.clean, firstW)) continue;
-        for (let gap = 1; gap <= 2; gap++) {
+        for (let gap = 1; gap <= 3; gap++) {
           const endW = w + gap + 1;
           if (endW >= wordTokens.length) break;
           if (wordTokens[endW].token.clean === secondW) {
-            if (tryClaimSpan(w, endW, item.chunk, item.origIdx)) {
+            if (tryClaimSpan(w, endW, item.chunk, item.origIdx, SEPARABLE_BOUNDARY_RE)) {
               matched = true;
               break;
             }
@@ -651,7 +828,9 @@ export function mapChunksToTokens(text, chunks = []) {
 /**
  * Opt(Alt) + Hover promotion helper:
  * - If the hovered word is already inside an existing chunk (`isInsideChunk`), keep existing chunks intact.
- * - Otherwise, promote either the contiguous `baseForm` span around `clickedWordIdx` (e.g. "Charleston chew")
+ * - Otherwise, promote either the contiguous inflected `baseForm` span around `clickedWordIdx`
+ *   (e.g. "Tape measures" for "tape measure", "Charleston chew" for "Charleston Chew"),
+ *   a separable 2-part phrasal verb span up to 3 intervening words (e.g. "took the tiara off" for "take off"),
  *   or the single clicked word itself as a `source: 'user'` chunk.
  */
 export function promoteWordLookupToCueChunks({
@@ -684,37 +863,80 @@ export function promoteWordLookupToCueChunks({
     };
   }
 
-  // Try matching multi-word baseForm contiguously around the hovered word (e.g. "Charleston Chew")
+  const sliceExactSpan = (startPos, endPos, boundaryRe) => {
+    for (let p = startPos; p <= endPos; p++) {
+      if (wordTokens[p].isChunkMember) return '';
+    }
+    const startTokIdx = tokens.indexOf(wordTokens[startPos]);
+    const endTokIdx = tokens.indexOf(wordTokens[endPos]);
+    if (startTokIdx < 0 || endTokIdx < startTokIdx) return '';
+    for (let ti = startTokIdx; ti <= endTokIdx; ti++) {
+      if (tokens[ti].isStage) return '';
+      if (boundaryRe && ti > startTokIdx && ti < endTokIdx && !tokens[ti].isWord) {
+        if (boundaryRe.test(tokens[ti].text)) return '';
+      }
+    }
+    return tokens
+      .slice(startTokIdx, endTokIdx + 1)
+      .map((t) => t.text)
+      .join('')
+      .trim();
+  };
+
   let surface = '';
   const baseWords = splitCleanWords(lookupResult.baseForm);
+  const baseHasComma = COMMA_BOUNDARY_RE.test(String(lookupResult.baseForm || ''));
+
+  // Pass 1: Contiguous multi-word baseForm around hovered word (supports plural/tense/irregular inflections)
   if (baseWords.length > 1 && targetWordPos >= 0) {
     for (let start = Math.max(0, targetWordPos - baseWords.length + 1); start <= targetWordPos; start++) {
       const end = start + baseWords.length - 1;
       if (end >= wordTokens.length) continue;
       let allMatch = true;
-      let anyClaimed = false;
       for (let k = 0; k < baseWords.length; k++) {
-        const wt = wordTokens[start + k];
-        if (wt.isChunkMember) {
-          anyClaimed = true;
-          break;
-        }
-        if (wt.clean !== baseWords[k]) {
+        if (!wordsRoughlyMatch(wordTokens[start + k].clean, baseWords[k])) {
           allMatch = false;
           break;
         }
       }
-      if (allMatch && !anyClaimed) {
-        // Slice exact substring from original tokens
-        const startTokIdx = tokens.indexOf(wordTokens[start]);
-        const endTokIdx = tokens.indexOf(wordTokens[end]);
-        if (startTokIdx >= 0 && endTokIdx >= startTokIdx) {
-          surface = tokens
-            .slice(startTokIdx, endTokIdx + 1)
-            .map((t) => t.text)
-            .join('')
-            .trim();
+      if (allMatch) {
+        const candidate = sliceExactSpan(start, end, baseHasComma ? null : COMMA_BOUNDARY_RE);
+        if (candidate) {
+          surface = candidate;
           break;
+        }
+      }
+    }
+  }
+
+  // Pass 2: Separable 2-part phrasal verb around hovered word (e.g. "took the tiara off" for "take off")
+  if (!surface && baseWords.length === 2 && targetWordPos >= 0) {
+    const [firstW, secondW] = baseWords;
+    // Case A: hovered on the verb (firstW) -> look forward 1..3 words for particle (secondW)
+    if (wordsRoughlyMatch(wordTokens[targetWordPos].clean, firstW)) {
+      for (let gap = 1; gap <= 3; gap++) {
+        const end = targetWordPos + gap + 1;
+        if (end >= wordTokens.length) break;
+        if (wordTokens[end].clean === secondW) {
+          const candidate = sliceExactSpan(targetWordPos, end, SEPARABLE_BOUNDARY_RE);
+          if (candidate) {
+            surface = candidate;
+            break;
+          }
+        }
+      }
+    }
+    // Case B: hovered on the particle (secondW) -> look backward 1..3 words for verb (firstW)
+    if (!surface && wordTokens[targetWordPos].clean === secondW) {
+      for (let gap = 1; gap <= 3; gap++) {
+        const start = targetWordPos - gap - 1;
+        if (start < 0) break;
+        if (wordsRoughlyMatch(wordTokens[start].clean, firstW)) {
+          const candidate = sliceExactSpan(start, targetWordPos, SEPARABLE_BOUNDARY_RE);
+          if (candidate) {
+            surface = candidate;
+            break;
+          }
         }
       }
     }
@@ -732,6 +954,7 @@ export function promoteWordLookupToCueChunks({
     baseForm: String(lookupResult.baseForm).trim(),
     meaningEn: String(lookupResult.meaningEn).trim(),
     subChunks: [],
+    category: normalizeChunkCategory(lookupResult.category),
     source: 'user',
   };
 
@@ -851,10 +1074,27 @@ export function computeChunkSourceStats(cues, chunkCache) {
 }
 
 /**
- * Build a compact cueId -> [{ surface, baseForm }] map for display-only underlines
- * in the Side Panel subtitle list (omits cues with no chunks to keep IPC payloads tiny).
+ * Zero-latency client-side chunk display filter by category.
+ * User-added chunks (`source === 'user'`) are ALWAYS kept regardless of category toggles.
  */
-export function buildChunkHighlightsPayload(cues, chunkCache) {
+export function filterChunksBySettings(chunks = [], chunkFilter = null) {
+  if (!Array.isArray(chunks) || chunks.length === 0) return [];
+  const categories = chunkFilter && typeof chunkFilter === 'object' ? chunkFilter.categories : null;
+  if (!categories || typeof categories !== 'object') return chunks.slice();
+
+  return chunks.filter((c) => {
+    if (!c) return false;
+    if (c.source === 'user') return true;
+    const cat = normalizeChunkCategory(c.category);
+    return categories[cat] !== false;
+  });
+}
+
+/**
+ * Build a compact cueId -> [{ surface, baseForm }] map for display-only underlines
+ * in the Side Panel subtitle list (omits cues with no visible chunks to keep IPC payloads tiny).
+ */
+export function buildChunkHighlightsPayload(cues, chunkCache, chunkFilter = null) {
   const out = {};
   if (!Array.isArray(cues) || !chunkCache || typeof chunkCache.get !== 'function') {
     return out;
@@ -864,8 +1104,10 @@ export function buildChunkHighlightsPayload(cues, chunkCache) {
     if (!cue || !cue.id) continue;
     const entry = chunkCache.get(cue.id);
     if (!entry || !Array.isArray(entry.chunks) || entry.chunks.length === 0) continue;
+    const visibleChunks = filterChunksBySettings(entry.chunks, chunkFilter);
+    if (visibleChunks.length === 0) continue;
     const compact = [];
-    for (const c of entry.chunks) {
+    for (const c of visibleChunks) {
       const surface = String(c?.surface || '').trim();
       if (!surface) continue;
       const baseForm = String(c?.baseForm || surface).trim();

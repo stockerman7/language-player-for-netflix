@@ -367,6 +367,7 @@ export class SubtitlesTab {
     onToggleStar,
     onClearAllStars,
     onToggleBookmarkFilter,
+    onChangeListTextSize,
   }) {
     this._onSeekCue = onSeekCue;
     this._onPlayBookmarkClip = onPlayBookmarkClip;
@@ -377,6 +378,8 @@ export class SubtitlesTab {
     this._onToggleStar = onToggleStar;
     this._onClearAllStars = onClearAllStars;
     this._onToggleBookmarkFilter = onToggleBookmarkFilter;
+    this._onChangeListTextSize = onChangeListTextSize;
+    this._listTextSize = 2;
 
     this._cuesSignature = '';
     this._lastGeneration = -1;
@@ -501,6 +504,33 @@ export class SubtitlesTab {
     const rightControls = document.createElement('div');
     rightControls.className = 'dlp-sub-toolbar-right';
 
+    // 3-step Aa list text size slider (height: 26px) at the front of rightControls
+    this._listSizeWrap = document.createElement('label');
+    this._listSizeWrap.className = 'dlp-list-size-wrap';
+    const sizeLabelEl = document.createElement('span');
+    sizeLabelEl.className = 'dlp-list-size-label';
+    sizeLabelEl.textContent = 'Aa';
+    sizeLabelEl.setAttribute('aria-hidden', 'true');
+    this._listSizeInput = document.createElement('input');
+    this._listSizeInput.type = 'range';
+    this._listSizeInput.className = 'dlp-list-size-range';
+    this._listSizeInput.min = '1';
+    this._listSizeInput.max = '3';
+    this._listSizeInput.step = '1';
+    this._listSizeInput.value = '2';
+    this._listSizeInput.setAttribute(
+      'aria-label',
+      t('subListSizeAria', undefined, 'Subtitle list text size')
+    );
+    this._listSizeInput.addEventListener('input', () => {
+      const nextSize = Math.max(1, Math.min(3, Math.round(Number(this._listSizeInput.value) || 2)));
+      this._applyListTextSize(nextSize);
+      if (this._onChangeListTextSize) {
+        this._onChangeListTextSize(nextSize);
+      }
+    });
+    this._listSizeWrap.append(sizeLabelEl, this._listSizeInput);
+
     this._aiDeltaBtn = document.createElement('button');
     this._aiDeltaBtn.type = 'button';
     this._aiDeltaBtn.className = 'dlp-ai-delta-badge';
@@ -554,7 +584,12 @@ export class SubtitlesTab {
       this._toggleStarFilter();
     });
 
-    rightControls.append(this._aiDeltaBtn, this._findToggleBtn, this._starFilterBtn);
+    rightControls.append(
+      this._listSizeWrap,
+      this._aiDeltaBtn,
+      this._findToggleBtn,
+      this._starFilterBtn
+    );
     topRow.append(this._statusBadge, rightControls);
 
     // Secondary inline toggle row (shown only when secondary track is active)
@@ -592,8 +627,9 @@ export class SubtitlesTab {
     this._scrollEl.addEventListener('pointerdown', markManualScroll, { passive: true });
 
     this._listEl = document.createElement('div');
-    this._listEl.className = 'dlp-cue-list';
+    this._listEl.className = 'dlp-cue-list dlp-list-size-2';
     this._scrollEl.appendChild(this._listEl);
+    this._applyListTextSize(2);
 
     // Body wrapper keeps scroll list fixed in place while find bar & 24px soft fades float over edges
     const bodyWrap = document.createElement('div');
@@ -1029,6 +1065,12 @@ export class SubtitlesTab {
     const aiSyncState = adapterState.aiSync || {};
     this._showSecondary = Boolean(settings.showSecondaryInList);
 
+    const nextListTextSize = Math.max(
+      1,
+      Math.min(3, Math.round(Number(settings?.listTextSize ?? 2) || 2))
+    );
+    this._applyListTextSize(nextListTextSize);
+
     // Left status badge (+ dynamic "(AI)" suffix)
     const badge = formatAlignmentBadge(primary, aiSyncEnabled, aiSyncState);
     this._statusText.textContent = badge.text;
@@ -1345,7 +1387,7 @@ export class SubtitlesTab {
     emptyFilter.textContent = t(
       'subEmptyBookmarks',
       undefined,
-      'No bookmarked subtitles yet.\nClick the ☆ icon on any subtitle line to bookmark it.'
+      'No bookmarked subtitles yet.\nClick the ☆ icon on any subtitle line to bookmark it.\nOption(Alt)+click the top ★ button to clear all.'
     );
     emptyFilter.style.display = 'none';
     this._emptyFilterEl = emptyFilter;
@@ -1358,6 +1400,31 @@ export class SubtitlesTab {
     }
     if (this._findOpen && this._searchQuery) {
       this._applySearchMatches({ scrollToCurrent: false });
+    }
+  }
+
+  _applyListTextSize(size) {
+    const clamped = Math.max(1, Math.min(3, Math.round(Number(size) || 2)));
+    this._listTextSize = clamped;
+    if (this._listSizeInput && Number(this._listSizeInput.value) !== clamped) {
+      this._listSizeInput.value = String(clamped);
+    }
+    if (this._listEl) {
+      this._listEl.classList.remove('dlp-list-size-1', 'dlp-list-size-2', 'dlp-list-size-3');
+      this._listEl.classList.add(`dlp-list-size-${clamped}`);
+    }
+    if (this._listSizeWrap) {
+      const sizeName =
+        clamped === 1
+          ? t('subListSizeSmall', undefined, 'Small')
+          : clamped === 3
+            ? t('subListSizeLarge', undefined, 'Large')
+            : t('subListSizeMedium', undefined, 'Default');
+      this._listSizeWrap.title = t(
+        'subListSizeTitle',
+        [sizeName],
+        `Subtitle list text size: ${sizeName}`
+      );
     }
   }
 
