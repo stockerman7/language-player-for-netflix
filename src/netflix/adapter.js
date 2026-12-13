@@ -929,6 +929,7 @@ export class NetflixSubtitleAdapter {
     const shifted = [];
     for (const c of rawMediaCues) {
       const baseStart = Math.max(0, c.start + baseOffset);
+      const baseEnd = Math.max(baseStart + 0.15, c.end + baseOffset);
       const rawStart = c.start + baseOffset + startDelta;
       const rawEnd = c.end + baseOffset + endDelta;
       if (rawEnd <= 0) continue;
@@ -938,6 +939,7 @@ export class NetflixSubtitleAdapter {
         start,
         end,
         baseStart,
+        baseEnd,
         text: c.text,
       });
     }

@@ -213,7 +213,7 @@
   "apiSyncStatusAnalyzing": { "message": "Gemini 오디오 정밀 정렬 분석 중…" },
   "apiSyncStatusError": { "message": "오류: $1" },
   "apiSyncStatusApplied": { "message": "적용됨 ($1) · AI 싱크 $2" },
-  "apiSyncStatusOff": { "message": "AI 자동 싱크 꺼짐 (상단 AI 싱크 스위치를 켜면 즉시 재적용됩니다)" },
+  "apiSyncStatusOff": { "message": "AI 자동 싱크 꺼짐 (상단 AI 스위치를 켜면 즉시 다시 적용됩니다)" },
   "apiSyncRunNowBtn": { "message": "지금 AI 자동 싱크 실행 (0.01초 정밀)" },
   "apiSyncRunningBtn": { "message": "AI 싱크 실행 중…" },
   "apiSyncTipHowTitle": { "message": "동작 방식" },

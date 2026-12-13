@@ -1433,11 +1433,22 @@ html, body {
   transition: all 140ms ease;
 }
 
+.dlp-seg-btn:hover:not(.is-active) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
 .dlp-seg-btn.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-bright);
   font-weight: 600;
+}
+
+.dlp-seg-btn.is-active:hover {
+  background: rgba(229, 9, 20, 0.24);
+  border-color: var(--accent-bright);
 }
 
 .dlp-hidden-note {

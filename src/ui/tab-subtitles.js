@@ -1189,10 +1189,13 @@ export class SubtitlesTab {
       primary?.alignmentSource || '',
       manualOffset.toFixed(3),
       aiSyncEnabled ? '1' : '0',
+      aiSyncState.enabled ? '1' : '0',
       aiSyncState.active ? `${Number(aiSyncState.startOffset).toFixed(2)}:${Number(aiSyncState.endOffset).toFixed(2)}` : '0',
       pCues.length,
       pCues[0]?.id || '',
+      pCues[0] ? Number(pCues[0].start).toFixed(3) : '',
       pCues[pCues.length - 1]?.id || '',
+      pCues[pCues.length - 1] ? Number(pCues[pCues.length - 1].start).toFixed(3) : '',
       secondary?.track?.id || '',
       sCues.length,
       this._showSecondary ? '1' : '0',
@@ -1208,7 +1211,8 @@ export class SubtitlesTab {
 
     const chunkVisualsChanged =
       nextChunkEnabled !== this._lastChunkEnabled ||
-      nextChunkRevision !== this._lastChunkRevision;
+      nextChunkRevision !== this._lastChunkRevision ||
+      nextChunkHighlights !== this._chunkHighlights;
     this._chunkEnabled = nextChunkEnabled;
     this._chunkHighlights = nextChunkHighlights;
     this._lastChunkEnabled = nextChunkEnabled;

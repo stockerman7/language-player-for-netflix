@@ -1070,7 +1070,7 @@ export function getStyles() {
 
     .dlp-segmented {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 4px;
       background: var(--bg-base);
       border: 1px solid var(--border);
@@ -1078,8 +1078,14 @@ export function getStyles() {
       padding: 3px;
     }
 
+    .dlp-segmented.dlp-segmented-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
     .dlp-seg-btn {
       height: 28px;
+      min-width: 0;
+      padding: 0 6px;
       border: 1px solid transparent;
       border-radius: 6px;
       background: transparent;
@@ -1087,7 +1093,16 @@ export function getStyles() {
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       transition: all 140ms ease;
+    }
+
+    .dlp-seg-btn:hover:not(.is-active) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
     }
 
     .dlp-seg-btn.is-active {
@@ -1095,6 +1110,11 @@ export function getStyles() {
       border-color: var(--accent-border);
       color: var(--accent-bright);
       font-weight: 600;
+    }
+
+    .dlp-seg-btn.is-active:hover {
+      background: rgba(229, 9, 20, 0.24);
+      border-color: var(--accent-bright);
     }
 
     .dlp-hidden-note {

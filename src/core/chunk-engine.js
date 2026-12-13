@@ -1018,6 +1018,35 @@ export function mergeAiChunksWithUserChunks(aiChunks = [], existingChunks = []) 
 }
 
 /**
+ * Migrate any legacy chunk cache entries keyed by shifted (sync-adjusted) cue IDs
+ * (`cue.legacyId`) onto the permanent sync-invariant `cue.id` (`baseStart|baseEnd|text`).
+ * Returns the number of entries migrated/cleaned up.
+ */
+export function reconcileShiftedChunkCache(cues, chunkCache) {
+  if (!Array.isArray(cues) || cues.length === 0 || !chunkCache || typeof chunkCache.get !== 'function') {
+    return 0;
+  }
+  let migrated = 0;
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (!cue || !cue.id || !cue.legacyId || cue.legacyId === cue.id) continue;
+    const legacyEntry = chunkCache.get(cue.legacyId);
+    if (!legacyEntry) continue;
+
+    const currentEntry = chunkCache.get(cue.id);
+    if (!currentEntry) {
+      chunkCache.set(cue.id, legacyEntry);
+    } else if (legacyEntry.source === 'ai' && currentEntry.source !== 'ai') {
+      const merged = mergeAiChunksWithUserChunks(legacyEntry.chunks || [], currentEntry.chunks || []);
+      chunkCache.set(cue.id, { source: 'ai', chunks: merged });
+    }
+    chunkCache.delete(cue.legacyId);
+    migrated += 1;
+  }
+  return migrated;
+}
+
+/**
  * Compute AI vs local-fallback source share across currently loaded cues.
  * Percentages sum strictly to 100 when analyzedCount > 0.
  */

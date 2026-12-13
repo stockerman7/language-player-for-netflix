@@ -392,7 +392,11 @@ export class ApiTab {
 
     this._aiStatusSummary = document.createElement('div');
     this._aiStatusSummary.className = 'dlp-api-status-box';
-    this._aiStatusSummary.textContent = t('apiSyncStatusIdle', [], 'Idle · Turn on the top AI Sync switch or click below to run.');
+    this._aiStatusSummary.textContent = t(
+      'apiSyncStatusOff',
+      [],
+      'AI Auto-Sync Off (turn on the top AI switch to re-apply immediately)'
+    );
 
     this._runNowBtn = document.createElement('button');
     this._runNowBtn.type = 'button';
@@ -1093,11 +1097,11 @@ export class ApiTab {
           [aiState.model || savedModel, formatDelta001(aiState.startOffset)],
           `Applied (${aiState.model || savedModel}) · AI Sync ${formatDelta001(aiState.startOffset)}`
         );
-    } else if (aiState.active && !aiCfg.enabled) {
+    } else if (!aiCfg.enabled) {
       this._aiStatusSummary.textContent = t(
         'apiSyncStatusOff',
         [],
-        'AI Auto-Sync Off (turn on the top AI Sync switch to re-apply immediately)'
+        'AI Auto-Sync Off (turn on the top AI switch to re-apply immediately)'
       );
     } else {
       this._aiStatusSummary.textContent = t('apiSyncStatusIdle', [], 'Idle · Turn on the top AI Sync switch or click below to run.');

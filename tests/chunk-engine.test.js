@@ -16,10 +16,12 @@ import {
   parseChunkBatchResponse,
   planSlidingWindowBatch,
   promoteWordLookupToCueChunks,
+  reconcileShiftedChunkCache,
   removeChunkFromCueChunks,
   sanitizeChunkSurface,
   stripNonDialogueNoise,
 } from '../src/core/chunk-engine.js';
+import { normalizeCues } from '../src/core/subtitles.js';
 import {
   FALLBACK_DICT_SIZE,
   lookupFallbackChunks,
@@ -775,4 +777,51 @@ test('v1.3.0 SettingsStore.updateChunkFilter & parseChunkBatchResponse category 
     ['spoken_expr', 'advanced_vocab', 'idiom_phrasal']
   );
   assert.deepEqual(parsed.entries.get('q2'), { source: 'ai', chunks: [] });
+});
+
+test('v1.3.0+ normalizeCues keeps cue.id sync-invariant via baseStart|baseEnd|text and attaches legacyId when shifted', () => {
+  const unshifted = normalizeCues([
+    { start: 10.0, end: 12.5, baseStart: 10.0, baseEnd: 12.5, text: 'We should figure it out.' },
+  ]);
+  const shifted = normalizeCues([
+    { start: 9.84, end: 12.34, baseStart: 10.0, baseEnd: 12.5, text: 'We should figure it out.' },
+  ]);
+  const oldShiftedOnly = normalizeCues([
+    { start: 9.84, end: 12.34, text: 'We should figure it out.' },
+  ]);
+
+  assert.equal(unshifted[0].id, shifted[0].id);
+  assert.equal(unshifted[0].legacyId, undefined);
+  assert.equal(shifted[0].legacyId, oldShiftedOnly[0].id);
+  assert.notEqual(shifted[0].legacyId, shifted[0].id);
+});
+
+test('v1.3.0+ reconcileShiftedChunkCache migrates legacy shifted-ID entries to permanent cue.id', () => {
+  const cues = normalizeCues([
+    { start: 9.84, end: 12.34, baseStart: 10.0, baseEnd: 12.5, text: 'We should figure it out.' },
+    { start: 14.84, end: 17.0, baseStart: 15.0, baseEnd: 17.16, text: 'Worth a shot.' },
+  ]);
+
+  const cache = new Map([
+    [
+      cues[0].legacyId,
+      { source: 'ai', chunks: [{ surface: 'figure it out', baseForm: 'figure out', meaningEn: 'solve', source: 'ai' }] },
+    ],
+    [
+      cues[1].id,
+      { source: 'fallback', chunks: [{ surface: 'local', baseForm: 'local', meaningEn: 'fb', source: 'fallback' }] },
+    ],
+    [
+      cues[1].legacyId,
+      { source: 'ai', chunks: [{ surface: 'Worth a shot', baseForm: 'worth a shot', meaningEn: 'try it', source: 'ai' }] },
+    ],
+  ]);
+
+  const migrated = reconcileShiftedChunkCache(cues, cache);
+  assert.equal(migrated, 2);
+  assert.equal(cache.has(cues[0].legacyId), false);
+  assert.equal(cache.has(cues[1].legacyId), false);
+  assert.equal(cache.get(cues[0].id)?.chunks[0]?.baseForm, 'figure out');
+  assert.equal(cache.get(cues[1].id)?.source, 'ai');
+  assert.equal(cache.get(cues[1].id)?.chunks[0]?.baseForm, 'worth a shot');
 });

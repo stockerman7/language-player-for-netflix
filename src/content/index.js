@@ -14,6 +14,7 @@ import {
   mergeAiChunksWithUserChunks,
   planSlidingWindowBatch,
   promoteWordLookupToCueChunks,
+  reconcileShiftedChunkCache,
   removeChunkFromCueChunks,
 } from '../core/chunk-engine.js';
 import { lookupFallbackChunks, lookupFallbackWord } from '../core/chunk-fallback-dict.js';
@@ -130,6 +131,7 @@ class NetflixLanguagePlayerApp {
     // AI Chunk sliding-window pipeline, rewatch prompt & hover interaction state
     this._chunkCache = new Map(); // cueId -> { source: 'ai' | 'fallback', chunks }
     this._chunkRevision = 0;
+    this._lastPushedChunkCueSig = '';
     this._chunkHydratedKey = '';
     this._chunkHydratedCount = 0;
     this._chunkHydratingPromise = null;
@@ -328,6 +330,16 @@ class NetflixLanguagePlayerApp {
       }
 
       this._syncUi();
+      if (state.primary?.cues?.length > 0 && this._chunkCache.size > 0) {
+        const migrated = reconcileShiftedChunkCache(state.primary.cues, this._chunkCache);
+        if (migrated > 0) {
+          this._chunkRevision += 1;
+          this._persistCurrentChunkCache();
+          if (this.ui && typeof this.ui.refreshChunks === 'function') {
+            this.ui.refreshChunks({ force: false });
+          }
+        }
+      }
       if (this.settings.get().chunkEnabled && state.primary?.cues?.length > 0) {
         this._maybeRunChunkPipeline();
       }
@@ -436,6 +448,17 @@ class NetflixLanguagePlayerApp {
   }
 
   _pushStateToSidePanel() {
+    const adapterState = this.adapter.getState();
+    const primary = adapterState.primary;
+    const primaryCues = primary?.cues || [];
+    const chunkEnabled = Boolean(this.settings.get().chunkEnabled);
+    if (chunkEnabled && this._chunkCache.size > 0 && primaryCues.length > 0) {
+      const cueSig = `${adapterState.generation}|${primary?.track?.id || ''}|${primaryCues.length}|${primaryCues[0]?.id || ''}|${primaryCues[primaryCues.length - 1]?.id || ''}`;
+      if (cueSig !== this._lastPushedChunkCueSig) {
+        this._lastPushedChunkCueSig = cueSig;
+        this._chunkRevision += 1;
+      }
+    }
     safeRuntimeSend({
       type: 'DLP_STATE_UPDATE',
       ...this._buildSidePanelSnapshot(),
@@ -629,6 +652,7 @@ class NetflixLanguagePlayerApp {
           await clearEpisodeChunkCache(location.pathname);
           this._chunkCache.clear();
           this._chunkRevision += 1;
+          this._lastPushedChunkCueSig = '';
           if (hydrateKey) {
             this._chunkHydratedKey = hydrateKey;
             this._chunkHydratedCount = 0;
@@ -666,6 +690,7 @@ class NetflixLanguagePlayerApp {
           await clearAllChunkCache();
           this._chunkCache.clear();
           this._chunkRevision += 1;
+          this._lastPushedChunkCueSig = '';
           this._chunkHydratedKey = '';
           this._chunkHydratedCount = 0;
           this._chunkPromptedKeys.clear();
@@ -1420,6 +1445,7 @@ class NetflixLanguagePlayerApp {
     }
     this._chunkCache.clear();
     this._chunkRevision += 1;
+    this._lastPushedChunkCueSig = '';
     this._chunkHydratedKey = '';
     this._chunkHydratedCount = 0;
     this._chunkHydratingPromise = null;
@@ -1515,10 +1541,16 @@ class NetflixLanguagePlayerApp {
           this._chunkCache.set(cueId, data);
         }
       }
+      const primaryCues = this.adapter.getState().primary?.cues || [];
+      const migrated = reconcileShiftedChunkCache(primaryCues, this._chunkCache);
+      if (migrated > 0) {
+        this._persistCurrentChunkCache();
+      }
       this._chunkHydratedKey = hydrateKey;
       this._chunkHydratedCount = loaded.size;
-      if (loaded.size > 0) {
+      if (loaded.size > 0 || migrated > 0) {
         this._chunkRevision += 1;
+        this._lastPushedChunkCueSig = '';
         if (this.ui && typeof this.ui.refreshChunks === 'function') {
           this.ui.refreshChunks({ force: false });
         }

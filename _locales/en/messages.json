@@ -213,7 +213,7 @@
   "apiSyncStatusAnalyzing": { "message": "Running Gemini audio alignment…" },
   "apiSyncStatusError": { "message": "Error: $1" },
   "apiSyncStatusApplied": { "message": "Applied ($1) · AI Sync $2" },
-  "apiSyncStatusOff": { "message": "AI Auto-Sync Off (turn on the top AI Sync switch to re-apply immediately)" },
+  "apiSyncStatusOff": { "message": "AI Auto-Sync Off (turn on the top AI switch to re-apply immediately)" },
   "apiSyncRunNowBtn": { "message": "Run AI Auto-Sync Now (0.01s precision)" },
   "apiSyncRunningBtn": { "message": "Running AI Sync…" },
   "apiSyncTipHowTitle": { "message": "How it works" },
