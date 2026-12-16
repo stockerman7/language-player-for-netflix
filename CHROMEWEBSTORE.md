@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Language Player for Netflix
 
-> Last Updated: 2026-12-13
+> Last Updated: 2026-12-17
 
 ## Store Listing
 
@@ -14,6 +14,11 @@
   `넷플릭스(Netflix) 이중 자막, 청크 호버 사전, 자막 클릭 1회 재생, 북마크·AI 싱크로 영어 공부와 쉐도잉을 돕는 언어 학습 플레이어입니다.`
 
 **Detailed Description (English — `en` Locale)** [REQUIRED]
+What's New (Recent Versions):
+- v1.3.2: Instant Side Panel scroll snap to the active subtitle as soon as the panel opens (eliminating `00:00` flash via parallel initialization and synchronous snap), immediate return to the current playback position when turning Bookmark Filter off (including dialogue gaps and streaming cues), and unified Category D Chunk Display Filter label (`Advanced Vocab · Uncommon Words`).
+- v1.3.1: Sync-invariant chunk IDs (`baseStart|baseEnd|text`) with automatic migration of legacy shifted chunk caches so chunks stay intact across AI/manual sync shifts, zero-delay Side Panel chunk underlines on episode load, 1:1 linkage between `[API]` subtab status dots and top switches, `List Display` option moved cleanly into the dismissible notice stack, and consistent borderless hover styling.
+- v1.3.0: 0ms real-time Chunk Display Filter (`All` / `Immersion` default / `Core Idioms` / `Custom`), `Ctrl + Hover` targeted chunk cache clear for re-analysis, expanded compound & separable phrasal verb promotion, seamless multi-word hover highlights, 3-step Side Panel `Aa` text size slider, `C` hotkey for AI Chunk Mode, and automatic player focus recovery.
+
 Turn Netflix into a dedicated player for language study, language learning, and shadowing with dual custom subtitles, interactive English chunk lookup, an interactive side panel transcript, subtitle bookmarks, and 0.01-second AI auto-sync.
 
 Key Features:
@@ -39,6 +44,11 @@ This extension is an independent tool and is not affiliated with, endorsed by, o
 ---
 
 **상세 설명 (한국어 — `ko` 로캘)**
+최근 업데이트 (버전별 개선 사항):
+- v1.3.2: 사이드 패널을 열자마자 첫 프레임(`00:00`) 깜빡임 없이 현재 재생 자막 정중앙으로 즉시 스냅 이동(초기화 IPC 병렬화 및 동기 스냅 적용), 북마크 필터 해제 시 대사 공백이나 순차 로딩 중에도 현재 위치로 즉시 복귀, 청크 표시 필터 D 카테고리 영/한 라벨 통일(`고급 어휘 · 생소한 단어` / `Advanced Vocab · Uncommon Words`).
+- v1.3.1: 싱크(AI/수동) 보정 후에도 청크 캐시가 100% 유지되도록 기준 타임스탬프 기반 영구 `cue.id` 및 레거시 캐시 자동 이관 적용, 사이드 패널 청크 점선 밑줄 0ms 즉시 표시, `[API]` 서브 탭 상태 점의 상단 스위치 1:1 연동, `[자막]` 탭 `리스트 표시 옵션`을 닫기 가능한 순차 알림 스택으로 이관, 스타일·API 탭 호버 테두리 통일.
+- v1.3.0: API 재호출 없는 0ms 실시간 `청크 표시 필터`(전체 / 실전 몰입 기본값 / 핵심 숙어 / 사용자 지정), `Ctrl + 호버` 선택 구간 캐시 비우기 및 복합어·분리 구동사 자동 확장, 다단어 호버 하이라이트 이음새 제거, 사이드 패널 `Aa` 3단계 글자 크기 슬라이더, 청크 모드 `C` 단축키 및 플레이어 포커스 자동 회수 추가.
+
 넷플릭스(Netflix) 시청 중 영어 공부와 외국어 언어 학습·쉐도잉을 돕는 이중 자막(통합 자막), 영어 청크 호버 사전, 자막 클릭 1회 재생, 사이드 패널 대본, 북마크 구간 반복, 0.01초 정밀 AI 자동 싱크 플레이어입니다.
 
 주요 기능:
@@ -154,7 +164,8 @@ https://github.com/stockerman7/language-player-for-netflix
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.3.1 | 2026-12-14 | Sync-invariant `cue.id` (`baseStart\|baseEnd\|text`) with automatic legacy shifted chunk cache migration (`reconcileShiftedChunkCache`), zero-delay Side Panel chunk underlines (`_lastPushedChunkCueSig` + reference detection), Side Panel `_cuesSignature` fix preventing `.dlp-cue-time-orig` inversion on AI Sync toggles, 1:1 header-switch linkage for `[API]` subtab status dots, `[자막]` tab `List Display` (`secondary-list-option`) migrated into the sequential notice stack below the single-row toolbar divider, unified hover styles without border flashes across Style/API tabs, and updated AI Auto-Sync OFF status copy (58/58 unit tests passing). | Ready for Upload |
+| 1.3.2 | 2026-12-17 | Instant Side Panel initial synchronous snap eliminating `00:00` flash (`ResizeObserver`, `.dlp-cue-list.is-initial-positioning`, parallel `SidePanelController.init()` IPC, `destroy()` cleanup on close), synchronous bookmark-filter-off recovery across dialogue gaps and sequential cue loading, unified Category D Chunk Display Filter label (`Advanced Vocab · Uncommon Words` / `고급 어휘 · 생소한 단어`), and updated `apiChunkFilterFreeHint` copy (59/59 unit tests passing). | Ready for Upload |
+| 1.3.1 | 2026-12-14 | Sync-invariant `cue.id` (`baseStart\|baseEnd\|text`) with automatic legacy shifted chunk cache migration (`reconcileShiftedChunkCache`), zero-delay Side Panel chunk underlines (`_lastPushedChunkCueSig` + reference detection), Side Panel `_cuesSignature` fix preventing `.dlp-cue-time-orig` inversion on AI Sync toggles, 1:1 header-switch linkage for `[API]` subtab status dots, `[자막]` tab `List Display` (`secondary-list-option`) migrated into the sequential notice stack below the single-row toolbar divider, unified hover styles without border flashes across Style/API tabs, and updated AI Auto-Sync OFF status copy (58/58 unit tests passing). | Superseded by 1.3.2 |
 | 1.3.0 | 2026-12-13 | Initial Chrome Web Store release at full `v1.3.0` parity: dual custom subtitles with live drag positioning & collision avoidance, Netflix Cadmium subtitle & seek bridge, interactive English Chunk Mode with 2–3 min sliding-window Gemini analysis & 7.5MB compact model-agnostic LRU cache (up to 200 episodes) + built-in offline fallback dictionary, 0ms real-time Chunk Display Filter (`All` / `Immersion` default / `Core Idioms` / `Custom`), rewatch cached-chunk confirmation modal, `Alt(Option)+Hover` contextual lookup & compound/separable phrasal verb promotion, `Shift+Hover` chunk removal, `Ctrl+Hover` targeted cache clear for re-analysis, click-to-replay 1-shot subtitle playback, interactive Side Panel transcript with 3-step `Aa` text size slider, display-only chunk underlines & footer AI/local stats toggle, subtitle bookmarks (`B`/`V`) with contiguous one-shot replay, 15 IME-independent hotkeys (including `C` for Chunk Mode), optional 0.01s Gemini AI Auto-Sync, automatic focus recovery, full `en`/`ko` `chrome.i18n` localization (343/343 keys), and 56/56 passing unit tests. | Superseded by 1.3.1 |
 
 ---
