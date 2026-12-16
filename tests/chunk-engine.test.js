@@ -53,7 +53,7 @@ import {
 } from '../src/storage/settings.js';
 import { createBookmarkClipTracker } from '../src/storage/bookmarks.js';
 import { buildEnglishSearchUrl } from '../src/ui/chunk-popup.js';
-import { NoticeStackModel, renderCuePrimaryText } from '../src/ui/tab-subtitles.js';
+import { NoticeStackModel, SubtitlesTab, renderCuePrimaryText } from '../src/ui/tab-subtitles.js';
 
 test('planSlidingWindowBatch plans ~60-line window, priority batch, noise skip, and 20-line refill', () => {
   const cues = Array.from({ length: 120 }, (_, i) => ({
@@ -861,4 +861,110 @@ test('v1.3.0+ reconcileShiftedChunkCache migrates legacy shifted-ID entries to p
   assert.equal(cache.get(cues[0].id)?.chunks[0]?.baseForm, 'figure out');
   assert.equal(cache.get(cues[1].id)?.source, 'ai');
   assert.equal(cache.get(cues[1].id)?.chunks[0]?.baseForm, 'worth a shot');
+});
+
+test('v1.3.2 SubtitlesTab initial synchronous snap, 00:00 flash guard, gap/sequential loading & ResizeObserver recovery', () => {
+  // Minimal DOM + ResizeObserver mock to exercise SubtitlesTab scrolling lifecycle directly
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (set.has(c)) { set.delete(c); return false; }
+          set.add(c); return true;
+        }
+        if (force) set.add(c); else set.delete(c);
+        return Boolean(force);
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+
+  let scrollHeightPx = 0;
+  let scrollToCalls = 0;
+  const rowHeightPx = 50;
+  const mockScrollEl = {
+    scrollTop: 0,
+    get clientHeight() { return scrollHeightPx; },
+    getBoundingClientRect: () => ({ top: 0, bottom: scrollHeightPx, height: scrollHeightPx }),
+    scrollTo: ({ top }) => {
+      scrollToCalls += 1;
+      mockScrollEl.scrollTop = top;
+    },
+  };
+  const mockListEl = { classList: makeClassList() };
+
+  const makeRow = (index) => ({
+    classList: makeClassList(),
+    getBoundingClientRect: () => {
+      const top = index * rowHeightPx - mockScrollEl.scrollTop;
+      return {
+        top,
+        bottom: top + (scrollHeightPx > 0 ? rowHeightPx : 0),
+        height: scrollHeightPx > 0 ? rowHeightPx : 0,
+      };
+    },
+  });
+
+  // Construct an isolated SubtitlesTab prototype instance to test scroll/snap state machine
+  const tab = Object.create(SubtitlesTab.prototype);
+  tab._scrollEl = mockScrollEl;
+  tab._listEl = mockListEl;
+  tab._primaryCues = Array.from({ length: 40 }, (_, i) => ({
+    id: `c${i}`,
+    start: i * 5,
+    end: i * 5 + 3,
+    text: `Line ${i}`,
+  }));
+  tab._rowEls = tab._primaryCues.map((_, i) => makeRow(i));
+  tab._activeIndex = -1;
+  tab._lastCurrentTime = 0;
+  tab._manualScrollUntil = 0;
+  tab._primaryStatus = 'ready';
+  tab._filterStarredOnly = false;
+  tab._findOpen = false;
+  tab._searchQuery = '';
+  tab._needsInitialScroll = true;
+  tab._justRebuiltCueList = true;
+  tab._pendingScroll = null;
+  tab._pendingScrollRafId = null;
+  tab._pendingScrollFrames = 0;
+  tab._initialRevealTimer = null;
+  tab._initialSnapAt = 0;
+  tab._lastScrollClientHeight = 0;
+  tab._resizeObserver = null;
+  tab._noticeModel = new NoticeStackModel();
+
+  // 1) Initial open while clientHeight === 0 hides list to prevent 00:00 flash and queues pending scroll
+  tab.setActiveIndex(-1, true, 102); // Dialogue gap around cue 20 (start 100, end 103)
+  assert.equal(mockListEl.classList.contains('is-initial-positioning'), true);
+  assert.ok(tab._pendingScroll);
+  assert.equal(mockScrollEl.scrollTop, 0);
+
+  // 2) Layout settles (height 400px): flushing snaps synchronously via scrollTop (NOT scrollTo) & reveals list
+  scrollHeightPx = 400;
+  assert.equal(tab._flushPendingScroll(), true);
+  assert.equal(scrollToCalls, 0);
+  // Cue 20 top=1000, height=50 -> center at 1025 -> targetTop = 1025 - 200 = 825
+  assert.equal(mockScrollEl.scrollTop, 825);
+  assert.equal(mockListEl.classList.contains('is-initial-positioning'), false);
+  assert.equal(tab._needsInitialScroll, false);
+
+  // 3) Sequential loading keeps _needsInitialScroll alive until loaded cues reach currentTime
+  tab._needsInitialScroll = true;
+  tab._primaryStatus = 'loading';
+  tab._lastCurrentTime = 500; // Beyond last loaded cue (end = 198)
+  tab.scrollToIndex(39, 'auto');
+  assert.equal(tab._needsInitialScroll, true);
+
+  tab._primaryStatus = 'ready';
+  tab.scrollToIndex(39, 'auto');
+  assert.equal(tab._needsInitialScroll, false);
+
+  // 4) destroy() cleans up timers safely
+  tab.destroy();
+  assert.equal(tab._pendingScroll, null);
+  assert.equal(tab._initialRevealTimer, null);
 });

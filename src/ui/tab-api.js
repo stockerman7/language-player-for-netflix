@@ -697,7 +697,7 @@ export class ApiTab {
       },
       {
         key: 'advanced_vocab',
-        title: t('apiChunkFilterCatVocabTitle', [], 'Advanced Vocabulary (B2+/C1)'),
+        title: t('apiChunkFilterCatVocabTitle', [], 'Advanced Vocab · Uncommon Words'),
         desc: t('apiChunkFilterCatVocabDesc', [], 'e.g. splintery, chandelier, grenade'),
       },
     ];
@@ -732,7 +732,7 @@ export class ApiTab {
     filterHint.textContent = t(
       'apiChunkFilterFreeHint',
       [],
-      'Instant 0ms filter with zero API calls. Alt+hover user chunks are always kept.'
+      'Filter changes apply immediately with zero API calls. Chunks added via Alt(Option)+hover are always shown.'
     );
 
     filterCard.append(

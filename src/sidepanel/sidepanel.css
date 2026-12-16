@@ -797,6 +797,10 @@ html, body {
   gap: 4px;
 }
 
+.dlp-cue-list.is-initial-positioning {
+  opacity: 0;
+}
+
 .dlp-list-size-wrap {
   display: inline-flex;
   align-items: center;

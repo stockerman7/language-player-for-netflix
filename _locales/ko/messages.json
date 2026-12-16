@@ -371,7 +371,7 @@
   "apiChunkFilterCatCulturalDesc": { "message": "예: Albert Einstein, Shakespeare" },
   "apiChunkFilterCatVocabTitle": { "message": "고급 어휘 · 생소한 단어" },
   "apiChunkFilterCatVocabDesc": { "message": "예: splintery, chandelier, grenade" },
-  "apiChunkFilterFreeHint": { "message": "API 추가 호출 없이 0ms로 즉시 반영됩니다. Alt+호버로 추가한 청크는 항상 유지됩니다." },
+  "apiChunkFilterFreeHint": { "message": "필터 변경은 API 재호출 없이 즉시 반영됩니다. Alt(Option)+호버로 추가한 청크는 항상 표시됩니다." },
   "hkGroupChunk": { "message": "AI 청크" },
   "hkToggleChunk": { "message": "AI 청크 모드 On/Off" },
   "toastChunkCacheItemCleared": { "message": "\"$1\" 캐시를 비웠습니다 — Alt+호버로 재분석 가능" },
