@@ -470,21 +470,28 @@ class NetflixLanguagePlayerApp {
 
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || typeof message !== 'object') return;
+      const safeSendResponse = (payload) => {
+        try {
+          sendResponse(payload);
+        } catch {
+          // Sender or message channel may already be closed
+        }
+      };
 
       if (message.type === 'DLP_GET_STATE') {
-        sendResponse(this._buildSidePanelSnapshot());
+        safeSendResponse(this._buildSidePanelSnapshot());
         return;
       }
 
       if (message.type === 'DLP_SEEK_CUE' && message.cue) {
         this.seekToCue(message.cue);
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
       if (message.type === 'DLP_PLAY_BOOKMARK_CLIP' && message.clip) {
         this.playBookmarkClip(message.clip);
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
@@ -497,19 +504,19 @@ class NetflixLanguagePlayerApp {
           if (!next) this._cancelBookmarkClipPlayback();
           this._pushStateToSidePanel();
         }
-        sendResponse({ ok: true, bookmarkFilterActive: this._bookmarkFilterActive });
+        safeSendResponse({ ok: true, bookmarkFilterActive: this._bookmarkFilterActive });
         return;
       }
 
       if (message.type === 'DLP_SYNC_CUE' && message.cue) {
         this.syncToCue(message.cue);
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
       if (message.type === 'DLP_RESET_SYNC') {
         this.resetSync();
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
@@ -530,18 +537,18 @@ class NetflixLanguagePlayerApp {
             );
           }
           const dragSlot = this.ui ? this.ui.getDragMode() : null;
-          sendResponse({ ok: true, dragSlot });
+          safeSendResponse({ ok: true, dragSlot });
           return;
         }
         const dragSlot = this.ui ? this.ui.toggleDragMode(slot) : null;
         this._pushStateToSidePanel();
-        sendResponse({ ok: true, dragSlot });
+        safeSendResponse({ ok: true, dragSlot });
         return;
       }
 
       if (message.type === 'DLP_SET_RECORDING') {
         this.hotkeys.setRecording(Boolean(message.recording));
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
@@ -549,18 +556,18 @@ class NetflixLanguagePlayerApp {
         if (this.ui && typeof this.ui.showToast === 'function') {
           this.ui.showToast(message.message);
         }
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
       if (message.type === 'DLP_REFOCUS_PLAYER') {
         this._focusVideoPlayer();
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
       if (message.type === 'DLP_GET_AI_CONTEXT') {
-        sendResponse({
+        safeSendResponse({
           ok: true,
           playbackActive: this.isPlaybackActive(),
           paused: this.clock.isPaused(),
@@ -579,167 +586,195 @@ class NetflixLanguagePlayerApp {
         if (message.status === 'error' && message.error && this.ui) {
           this.ui.showToast(t('toastAiSyncFail', [message.error], `AI Sync failed: ${message.error}`));
         }
-        sendResponse({ ok: true });
+        safeSendResponse({ ok: true });
         return;
       }
 
       if (message.type === 'DLP_CONTINUE_CHUNK_ANALYSIS') {
         (async () => {
-          const s = this.settings.get();
-          const primary = this.adapter.getState().primary;
-          if (
-            !s.enabled ||
-            !s.chunkEnabled ||
-            !this.isPlaybackActive() ||
-            !primary?.cues?.length ||
-            !isEnglishSubtitleTrack(primary.track, primary.cues)
-          ) {
-            sendResponse({ ok: false });
-            return;
-          }
-          const hydrateKey = this._getCurrentChunkHydrateKey();
-          this._cancelChunkPromptSettle();
-          this._dismissChunkCachePromptIfOpen();
-          this._abortChunkPipeline();
-          if (hydrateKey) {
-            this._chunkReadOnlyKeys.delete(hydrateKey);
-            this._chunkContinueKeys.add(hydrateKey);
-            this._chunkPromptedKeys.add(hydrateKey);
-          }
-          this._chunkAuthError = false;
-          this._chunkQuotaStopped = false;
-          this._chunkConsecutive429 = 0;
-          this._chunkConsecutive5xx = 0;
-          this._chunkServerCooldownUntil = 0;
-          this._chunkMissingKeyNotified = false;
-          // Drop only local fallback entries so AI/user cache stays 100% intact
-          for (const [cid, entry] of this._chunkCache.entries()) {
-            if (entry && entry.source === 'fallback') {
-              this._chunkCache.delete(cid);
+          try {
+            const s = this.settings.get();
+            const primary = this.adapter.getState().primary;
+            if (
+              !s.enabled ||
+              !s.chunkEnabled ||
+              !this.isPlaybackActive() ||
+              !primary?.cues?.length ||
+              !isEnglishSubtitleTrack(primary.track, primary.cues)
+            ) {
+              safeSendResponse({ ok: false });
+              return;
             }
+            const hydrateKey = this._getCurrentChunkHydrateKey();
+            this._cancelChunkPromptSettle();
+            this._dismissChunkCachePromptIfOpen();
+            this._abortChunkPipeline();
+            if (hydrateKey) {
+              this._chunkReadOnlyKeys.delete(hydrateKey);
+              this._chunkContinueKeys.add(hydrateKey);
+              this._chunkPromptedKeys.add(hydrateKey);
+            }
+            this._chunkAuthError = false;
+            this._chunkQuotaStopped = false;
+            this._chunkConsecutive429 = 0;
+            this._chunkConsecutive5xx = 0;
+            this._chunkServerCooldownUntil = 0;
+            this._chunkMissingKeyNotified = false;
+            // Drop only local fallback entries so AI/user cache stays 100% intact
+            for (const [cid, entry] of this._chunkCache.entries()) {
+              if (entry && entry.source === 'fallback') {
+                this._chunkCache.delete(cid);
+              }
+            }
+            this._chunkRevision += 1;
+            this._lastChunkCheckIdx = -2;
+            this._clearChunkNotice({ onlyTransient: false });
+            if (this.ui && typeof this.ui.refreshChunks === 'function') {
+              this.ui.refreshChunks({ force: false });
+            }
+            this._pushStateToSidePanel();
+            this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
+            safeSendResponse({ ok: true });
+          } catch (err) {
+            safeSendResponse({
+              ok: false,
+              error: String(err && err.message ? err.message : err),
+            });
           }
-          this._chunkRevision += 1;
-          this._lastChunkCheckIdx = -2;
-          this._clearChunkNotice({ onlyTransient: false });
-          if (this.ui && typeof this.ui.refreshChunks === 'function') {
-            this.ui.refreshChunks({ force: false });
-          }
-          this._pushStateToSidePanel();
-          this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
-          sendResponse({ ok: true });
         })();
         return true;
       }
 
       if (message.type === 'DLP_REANALYZE_CURRENT_EPISODE') {
         (async () => {
-          const s = this.settings.get();
-          const primary = this.adapter.getState().primary;
-          if (
-            !s.enabled ||
-            !s.chunkEnabled ||
-            !this.isPlaybackActive() ||
-            !primary?.cues?.length ||
-            !isEnglishSubtitleTrack(primary.track, primary.cues)
-          ) {
-            sendResponse({ ok: false });
-            return;
+          try {
+            const s = this.settings.get();
+            const primary = this.adapter.getState().primary;
+            if (
+              !s.enabled ||
+              !s.chunkEnabled ||
+              !this.isPlaybackActive() ||
+              !primary?.cues?.length ||
+              !isEnglishSubtitleTrack(primary.track, primary.cues)
+            ) {
+              safeSendResponse({ ok: false });
+              return;
+            }
+            const hydrateKey = this._getCurrentChunkHydrateKey();
+            this._cancelChunkPromptSettle();
+            this._dismissChunkCachePromptIfOpen();
+            this._abortChunkPipeline();
+            await clearEpisodeChunkCache(location.pathname);
+            this._chunkCache.clear();
+            this._chunkRevision += 1;
+            this._lastPushedChunkCueSig = '';
+            if (hydrateKey) {
+              this._chunkHydratedKey = hydrateKey;
+              this._chunkHydratedCount = 0;
+              this._chunkReadOnlyKeys.delete(hydrateKey);
+              this._chunkContinueKeys.add(hydrateKey);
+              this._chunkPromptedKeys.add(hydrateKey);
+            }
+            this._chunkAuthError = false;
+            this._chunkQuotaStopped = false;
+            this._chunkConsecutive429 = 0;
+            this._chunkConsecutive5xx = 0;
+            this._chunkServerCooldownUntil = 0;
+            this._chunkMissingKeyNotified = false;
+            this._wordMeaningCache.clear();
+            this._wordMeaningInFlight.clear();
+            this._wordLookupFailedUntil.clear();
+            this._lastChunkCheckIdx = -2;
+            this._clearChunkNotice({ onlyTransient: false });
+            this._setChunkProgress({ active: false, analyzed: 0, total: 0, message: '' });
+            if (this.ui && typeof this.ui.refreshChunks === 'function') {
+              this.ui.refreshChunks({ force: true });
+            }
+            this._pushStateToSidePanel();
+            this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
+            safeSendResponse({ ok: true });
+          } catch (err) {
+            safeSendResponse({
+              ok: false,
+              error: String(err && err.message ? err.message : err),
+            });
           }
-          const hydrateKey = this._getCurrentChunkHydrateKey();
-          this._cancelChunkPromptSettle();
-          this._dismissChunkCachePromptIfOpen();
-          this._abortChunkPipeline();
-          await clearEpisodeChunkCache(location.pathname);
-          this._chunkCache.clear();
-          this._chunkRevision += 1;
-          this._lastPushedChunkCueSig = '';
-          if (hydrateKey) {
-            this._chunkHydratedKey = hydrateKey;
-            this._chunkHydratedCount = 0;
-            this._chunkReadOnlyKeys.delete(hydrateKey);
-            this._chunkContinueKeys.add(hydrateKey);
-            this._chunkPromptedKeys.add(hydrateKey);
-          }
-          this._chunkAuthError = false;
-          this._chunkQuotaStopped = false;
-          this._chunkConsecutive429 = 0;
-          this._chunkConsecutive5xx = 0;
-          this._chunkServerCooldownUntil = 0;
-          this._chunkMissingKeyNotified = false;
-          this._wordMeaningCache.clear();
-          this._wordMeaningInFlight.clear();
-          this._wordLookupFailedUntil.clear();
-          this._lastChunkCheckIdx = -2;
-          this._clearChunkNotice({ onlyTransient: false });
-          this._setChunkProgress({ active: false, analyzed: 0, total: 0, message: '' });
-          if (this.ui && typeof this.ui.refreshChunks === 'function') {
-            this.ui.refreshChunks({ force: true });
-          }
-          this._pushStateToSidePanel();
-          this._maybeRunChunkPipeline({ force: true, forceGenerate: true });
-          sendResponse({ ok: true });
         })();
         return true;
       }
 
       if (message.type === 'DLP_CLEAR_CHUNK_CACHE') {
         (async () => {
-          this._cancelChunkPromptSettle();
-          this._dismissChunkCachePromptIfOpen();
-          this._abortChunkPipeline();
-          await clearAllChunkCache();
-          this._chunkCache.clear();
-          this._chunkRevision += 1;
-          this._lastPushedChunkCueSig = '';
-          this._chunkHydratedKey = '';
-          this._chunkHydratedCount = 0;
-          this._chunkPromptedKeys.clear();
-          this._chunkContinueKeys.clear();
-          this._chunkQuotaStopped = false;
-          this._chunkAuthError = false;
-          this._chunkConsecutive429 = 0;
-          this._chunkConsecutive5xx = 0;
-          this._chunkServerCooldownUntil = 0;
-          this._chunkMissingKeyNotified = false;
-          this._wordMeaningCache.clear();
-          this._wordMeaningInFlight.clear();
-          this._wordLookupFailedUntil.clear();
-          this._lastChunkCheckIdx = -2;
-          this._clearChunkNotice({ onlyTransient: false });
-          this._setChunkProgress({ active: false, analyzed: 0, total: 0, message: '' });
-          if (this.ui && typeof this.ui.refreshChunks === 'function') {
-            this.ui.refreshChunks({ force: true });
+          try {
+            this._cancelChunkPromptSettle();
+            this._dismissChunkCachePromptIfOpen();
+            this._abortChunkPipeline();
+            await clearAllChunkCache();
+            this._chunkCache.clear();
+            this._chunkRevision += 1;
+            this._lastPushedChunkCueSig = '';
+            this._chunkHydratedKey = '';
+            this._chunkHydratedCount = 0;
+            this._chunkPromptedKeys.clear();
+            this._chunkContinueKeys.clear();
+            this._chunkQuotaStopped = false;
+            this._chunkAuthError = false;
+            this._chunkConsecutive429 = 0;
+            this._chunkConsecutive5xx = 0;
+            this._chunkServerCooldownUntil = 0;
+            this._chunkMissingKeyNotified = false;
+            this._wordMeaningCache.clear();
+            this._wordMeaningInFlight.clear();
+            this._wordLookupFailedUntil.clear();
+            this._lastChunkCheckIdx = -2;
+            this._clearChunkNotice({ onlyTransient: false });
+            this._setChunkProgress({ active: false, analyzed: 0, total: 0, message: '' });
+            if (this.ui && typeof this.ui.refreshChunks === 'function') {
+              this.ui.refreshChunks({ force: true });
+            }
+            const s = this.settings.get();
+            const hydrateKey = this._getCurrentChunkHydrateKey();
+            const allowAutoRegen =
+              s.chunkEnabled &&
+              this.isPlaybackActive() &&
+              s.chunkApi?.autoPreprocess !== false &&
+              (!hydrateKey || !this._chunkReadOnlyKeys.has(hydrateKey));
+            if (allowAutoRegen) {
+              this._maybeRunChunkPipeline({ force: true });
+            }
+            this._pushStateToSidePanel();
+            safeSendResponse({ ok: true });
+          } catch (err) {
+            safeSendResponse({
+              ok: false,
+              error: String(err && err.message ? err.message : err),
+            });
           }
-          const s = this.settings.get();
-          const hydrateKey = this._getCurrentChunkHydrateKey();
-          const allowAutoRegen =
-            s.chunkEnabled &&
-            this.isPlaybackActive() &&
-            s.chunkApi?.autoPreprocess !== false &&
-            (!hydrateKey || !this._chunkReadOnlyKeys.has(hydrateKey));
-          if (allowAutoRegen) {
-            this._maybeRunChunkPipeline({ force: true });
-          }
-          this._pushStateToSidePanel();
-          sendResponse({ ok: true });
         })();
         return true;
       }
 
       if (message.type === 'DLP_APPLY_AI_SYNC') {
-        const result = {
-          startOffset: message.startOffset,
-          endOffset: message.endOffset,
-          matchedCount: message.matchedCount,
-          model: message.model,
-        };
-        this.adapter.applyAiSyncResult(result, { forceEnable: true });
-        saveEpisodeAiSync(location.pathname, result);
-        const sStr = this._formatOffset(message.startOffset || 0);
-        if (this.ui) {
-          this.ui.showToast(t('toastAiSyncDone', [sStr], `AI Auto-Sync complete · Saved (${sStr})`));
+        try {
+          const result = {
+            startOffset: message.startOffset,
+            endOffset: message.endOffset,
+            matchedCount: message.matchedCount,
+            model: message.model,
+          };
+          this.adapter.applyAiSyncResult(result, { forceEnable: true });
+          saveEpisodeAiSync(location.pathname, result).catch(() => {});
+          const sStr = this._formatOffset(message.startOffset || 0);
+          if (this.ui) {
+            this.ui.showToast(t('toastAiSyncDone', [sStr], `AI Auto-Sync complete · Saved (${sStr})`));
+          }
+          safeSendResponse({ ok: true });
+        } catch (err) {
+          safeSendResponse({
+            ok: false,
+            error: String(err && err.message ? err.message : err),
+          });
         }
-        sendResponse({ ok: true });
       }
     });
   }
