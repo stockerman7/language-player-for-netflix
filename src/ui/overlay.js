@@ -407,6 +407,33 @@ export class SubtitleOverlay {
       }
     });
 
+    // Recover chunk hover smoothly if pointer stays on the same token after 1-shot replay ends
+    // or after a DOM rebuild (e.g., toggling Rhythm ON/OFF while cursor rests over a chunk).
+    pLayer.textEl.addEventListener('pointermove', (e) => {
+      if (
+        this._suppressHoverDuringReplay ||
+        !this._isChunkInteractive() ||
+        this._activeChunkIdx >= 0 ||
+        this._activeWordMode ||
+        this._dwellTimer
+      ) {
+        return;
+      }
+      if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
+      const tokEl = e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('.dlp-tok')
+        : null;
+      if (!tokEl) return;
+      this._pointerInZone = true;
+      if (tokEl.dataset.word) {
+        this._hoveredWordEl = tokEl;
+      }
+      const chunkIdx = Number(tokEl.dataset.chunkIdx);
+      if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
+        this._scheduleChunkHover(chunkIdx);
+      }
+    });
+
     // Left-click anywhere on primary layer (including ::after hover cushion) -> 1-shot cue replay
     pLayer.el.addEventListener('click', (e) => {
       if (!this._isReplayClickable()) return;
@@ -488,9 +515,9 @@ export class SubtitleOverlay {
     this._hoverPauseTimer = setTimeout(() => {
       this._hoverPauseTimer = null;
       if (!this._pointerInZone || !this._isChunkInteractive() || this._suppressHoverDuringReplay) return;
-      if (this._onHoverPause && this._onHoverPause() === false) return;
       this._hoverZonePaused = true;
       this._syncRhythmHoverPauseClass();
+      if (this._onHoverPause) this._onHoverPause();
     }, HOVER_ZONE_PAUSE_MS);
   }
 
@@ -527,9 +554,9 @@ export class SubtitleOverlay {
       if (!this._pointerInZone || !this._isChunkInteractive() || this._suppressHoverDuringReplay) return;
       this._cancelHoverPauseTimer();
       if (!this._hoverZonePaused) {
-        if (this._onHoverPause && this._onHoverPause() === false) return;
         this._hoverZonePaused = true;
         this._syncRhythmHoverPauseClass();
+        if (this._onHoverPause) this._onHoverPause();
       }
       this._activateChunkHover(chunkIdx);
     }, delayMs);
@@ -654,6 +681,7 @@ export class SubtitleOverlay {
     this._cancelDwellTimer();
     if (!this._hoverZonePaused) {
       this._hoverZonePaused = true;
+      this._syncRhythmHoverPauseClass();
       if (this._onHoverPause) this._onHoverPause();
     }
 
@@ -824,6 +852,7 @@ export class SubtitleOverlay {
   setDragMode(slot) {
     this._dragSlot = slot === 'primary' || slot === 'secondary' ? slot : null;
     if (this._dragSlot) {
+      this._suppressHoverDuringReplay = false;
       this.dismissHover({ resume: false });
     }
     this._renderSlot('primary');
@@ -1166,6 +1195,7 @@ export class SubtitleOverlay {
         this._rhythmTimings = timings;
 
         layer.textEl.textContent = '';
+        this._hoveredWordEl = null;
         const frag = document.createDocumentFragment();
         for (let ti = 0; ti < tokens.length; ti++) {
           const tok = tokens[ti];
@@ -1206,6 +1236,20 @@ export class SubtitleOverlay {
           }
         }
         layer.textEl.appendChild(frag);
+        // Restore active chunk highlight across DOM rebuilds (e.g. toggling Rhythm ON/OFF while hovering)
+        if (!this._activeWordMode && this._activeChunkIdx >= 0 && this._popup?.isVisible()) {
+          if (this._renderedPrimaryChunks[this._activeChunkIdx]) {
+            const spans = layer.textEl.querySelectorAll(
+              `.dlp-tok[data-chunk-idx="${this._activeChunkIdx}"]`
+            );
+            for (const s of spans) {
+              s.classList.add('is-hover-active');
+            }
+          } else {
+            this._activeChunkIdx = -1;
+            this._popup.hide();
+          }
+        }
         if (enableRhythmMarkup) {
           this._updateActiveBeatAtTime(this._lastPlaybackTime);
         }
