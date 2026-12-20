@@ -1140,6 +1140,7 @@ class NetflixLanguagePlayerApp {
           primaryIndex: pIdx,
           primaryIsEnglish,
           isRepeatReplay,
+          isReplayActive: Boolean(this._activeClipStop),
         });
 
         if (
@@ -1525,17 +1526,33 @@ class NetflixLanguagePlayerApp {
     }
   }
 
+  _resolveSeekTimeForCue(cue, { resume = null } = {}) {
+    const start = Number(cue?.start) || 0;
+    const willBePaused = typeof resume === 'boolean' ? !resume : this.clock.isPaused();
+    if (!willBePaused) return start;
+    // While paused, video frame PTS rounding (e.g. 23.976fps = 41.7ms/frame) can land
+    // 1-40ms before cue.start, leaving cueIndexAt() === -1 (blank subtitle & no highlight).
+    const span = Number.isFinite(cue?.end) ? Math.max(0, Number(cue.end) - start) : 0;
+    const nudge = span > 0 ? Math.min(0.06, span * 0.25) : 0.04;
+    return start + nudge;
+  }
+
   async seekToCue(cue) {
     if (!cue || !Number.isFinite(cue.start)) return;
     this._cancelBookmarkClipPlayback();
     this._rhythmRepeatCue = null;
     this._rhythmRepeatLanded = false;
+    if (this.ui && typeof this.ui.dismissChunkHover === 'function') {
+      this.ui.dismissChunkHover({ resume: false });
+    }
+    this._hoverPausedByChunk = false;
     this._setSeekAnchor(cue);
-    const res = await this.clock.seek(cue.start, { cueId: cue.id });
+    const targetTime = this._resolveSeekTimeForCue(cue);
+    const res = await this.clock.seek(targetTime, { cueId: cue.id });
     if (this._anchoredCueId === cue.id && res && res.status === 'settled') {
       this._anchorSettled = true;
     }
-    log(`Seek cue -> ${cue.start.toFixed(2)}s (${res.status})`, cue.text.slice(0, 40));
+    log(`Seek cue -> ${targetTime.toFixed(2)}s (${res.status})`, cue.text.slice(0, 40));
   }
 
   async playBookmarkClip(clip) {
@@ -1637,12 +1654,15 @@ class NetflixLanguagePlayerApp {
     if (resumedFromAutoPause) {
       seekOpts.resume = true;
     }
-    const res = await this.clock.seek(cue.start, seekOpts);
+    const targetTime = this._resolveSeekTimeForCue(cue, {
+      resume: resumedFromAutoPause ? true : null,
+    });
+    const res = await this.clock.seek(targetTime, seekOpts);
     if (this._anchoredCueId === cue.id && res && res.status === 'settled') {
       this._anchorSettled = true;
     }
     log(
-      `Hotkey [${direction}] ${time.toFixed(2)}s -> ${cue.start.toFixed(2)}s (${res.status}, landed=${Number(res.landedTime ?? 0).toFixed(2)}s)`,
+      `Hotkey [${direction}] ${time.toFixed(2)}s -> ${targetTime.toFixed(2)}s (${res.status}, landed=${Number(res.landedTime ?? 0).toFixed(2)}s)`,
       cue.text.slice(0, 40)
     );
   }
@@ -2398,10 +2418,13 @@ class NetflixLanguagePlayerApp {
   }
 
   _handleChunkHoverPause() {
+    if (this._activeClipStop) return false;
     if (!this.clock.isPaused()) {
       this._hoverPausedByChunk = true;
       this.clock.pause();
+      return true;
     }
+    return false;
   }
 
   _handleChunkHoverResume() {

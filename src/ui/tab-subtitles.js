@@ -1412,6 +1412,7 @@ export class SubtitlesTab {
         const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
         if (sel && sel.toString().trim().length > 0) return;
         this._manualScrollUntil = 0;
+        this.setActiveIndex(i, true, cue.start);
         if (this._filterStarredOnly && this._onPlayBookmarkClip) {
           const clip = computeBookmarkClipRange(this._primaryCues, i, this._starredKeys);
           if (clip) {

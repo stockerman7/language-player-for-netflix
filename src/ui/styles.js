@@ -235,6 +235,8 @@ export function getStyles() {
 
     .dlp-sub-layer.is-chunk-interactive {
       pointer-events: auto;
+      cursor: pointer;
+      z-index: 20;
     }
 
     /* Invisible extended hover cushion pauses playback before line advances away */
@@ -289,6 +291,7 @@ export function getStyles() {
     /* ============ Rhythm & Prosody Visualization (Zero-Reflow Transform Only) ============ */
     .dlp-sub-layer.is-rhythm-clickable {
       pointer-events: auto;
+      cursor: pointer;
       z-index: 20;
     }
 

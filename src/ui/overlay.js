@@ -105,6 +105,9 @@ export class SubtitleOverlay {
     this._activeWordInsideChunkIdx = -1;
     this._lookupSeq = 0;
     this._pendingChunkRefresh = false;
+    this._suppressHoverDuringReplay = false;
+    this._replayClickAt = 0;
+    this._wasReplayActive = false;
 
     this._container = document.createElement('div');
     this._container.className = 'dlp-overlay-container';
@@ -165,12 +168,22 @@ export class SubtitleOverlay {
     return mode === 'always' || this._isRepeatReplay;
   }
 
+  _isReplayClickable() {
+    return Boolean(
+      this._settings &&
+        this._settings.enabled !== false &&
+        !this._dragSlot &&
+        !this._settings.primary?.hidden &&
+        this._activeCues.primary
+    );
+  }
+
   _syncRhythmHoverPauseClass() {
     const layer = this._layers?.primary;
     if (!layer) return;
     layer.el.classList.toggle(
       'is-rhythm-hover-paused',
-      Boolean(this._pointerInZone || this._hoverZonePaused)
+      Boolean(!this._suppressHoverDuringReplay && (this._pointerInZone || this._hoverZonePaused))
     );
   }
 
@@ -301,17 +314,33 @@ export class SubtitleOverlay {
   _bindPrimaryChunkInteractions() {
     const pLayer = this._layers.primary;
 
+    // Block Netflix player from toggling play/pause anywhere inside the active primary
+    // subtitle hitbox (including ::after hover cushion) and cancel pending hover timers on press.
+    for (const ev of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick']) {
+      pLayer.el.addEventListener(ev, (e) => {
+        if (!this._isReplayClickable()) return;
+        e.stopPropagation();
+        if (ev === 'pointerdown' && e.button === 0 && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          this._cancelHoverPauseTimer();
+          this._cancelDwellTimer();
+        }
+      });
+    }
+
     // Extended hover cushion auto-pause when entering primary subtitle zone
     pLayer.el.addEventListener('pointerenter', () => {
       if (!this._isChunkInteractive()) return;
       this._pointerInZone = true;
       this._syncRhythmHoverPauseClass();
       this._cancelDismissTimer();
-      this._scheduleHoverZonePause();
+      if (!this._suppressHoverDuringReplay) {
+        this._scheduleHoverZonePause();
+      }
     });
 
     pLayer.el.addEventListener('pointerleave', () => {
       this._pointerInZone = false;
+      this._suppressHoverDuringReplay = false;
       this._syncRhythmHoverPauseClass();
       this._hoveredWordEl = null;
       this._cancelHoverPauseTimer();
@@ -328,7 +357,9 @@ export class SubtitleOverlay {
 
       this._pointerInZone = true;
       this._cancelDismissTimer();
-      this._scheduleHoverZonePause();
+      if (!this._suppressHoverDuringReplay) {
+        this._scheduleHoverZonePause();
+      }
 
       if (tokEl.dataset.word) {
         this._hoveredWordEl = tokEl;
@@ -346,6 +377,11 @@ export class SubtitleOverlay {
         if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
           this._handleShiftRemoveChunk(chunkIdx);
         }
+        return;
+      }
+
+      // Suppress normal chunk hover/pause while a click-triggered 1-shot replay is active
+      if (this._suppressHoverDuringReplay && !e.altKey) {
         return;
       }
 
@@ -371,24 +407,23 @@ export class SubtitleOverlay {
       }
     });
 
-    // Left-click on primary subtitle text -> 1-shot replay of current cue with auto-pause at cue.end - 0.025s
-    pLayer.textEl.addEventListener('pointerdown', (e) => {
-      if (this._dragSlot || e.button !== 0) return;
-      if (this._activeCues.primary) {
-        e.stopPropagation();
-      }
-    });
-
-    pLayer.textEl.addEventListener('click', (e) => {
-      if (this._dragSlot || e.button !== 0) return;
-      if (!this._activeCues.primary) return;
+    // Left-click anywhere on primary layer (including ::after hover cushion) -> 1-shot cue replay
+    pLayer.el.addEventListener('click', (e) => {
+      if (!this._isReplayClickable()) return;
+      if (e.button !== 0 || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
       const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
       if (sel && sel.toString().trim().length > 0) return;
       e.preventDefault();
       e.stopPropagation();
+
+      const cue = this._activeCues.primary;
+      if (!cue) return;
+      this._suppressHoverDuringReplay = true;
+      this._replayClickAt = Date.now();
       this.dismissHover({ resume: false });
+      this._syncRhythmHoverPauseClass();
       if (this._onReplayCue) {
-        this._onReplayCue(this._activeCues.primary);
+        this._onReplayCue(cue);
       }
     });
   }
@@ -449,13 +484,13 @@ export class SubtitleOverlay {
   }
 
   _scheduleHoverZonePause() {
-    if (this._hoverZonePaused || this._hoverPauseTimer) return;
+    if (this._hoverZonePaused || this._hoverPauseTimer || this._suppressHoverDuringReplay) return;
     this._hoverPauseTimer = setTimeout(() => {
       this._hoverPauseTimer = null;
-      if (!this._pointerInZone || !this._isChunkInteractive()) return;
+      if (!this._pointerInZone || !this._isChunkInteractive() || this._suppressHoverDuringReplay) return;
+      if (this._onHoverPause && this._onHoverPause() === false) return;
       this._hoverZonePaused = true;
       this._syncRhythmHoverPauseClass();
-      if (this._onHoverPause) this._onHoverPause();
     }, HOVER_ZONE_PAUSE_MS);
   }
 
@@ -475,6 +510,7 @@ export class SubtitleOverlay {
   }
 
   _scheduleChunkHover(chunkIdx) {
+    if (this._suppressHoverDuringReplay) return;
     if (!this._activeWordMode && this._activeChunkIdx === chunkIdx && this._popup?.isVisible()) {
       this._cancelDwellTimer();
       return;
@@ -488,11 +524,12 @@ export class SubtitleOverlay {
     this._dwellTimer = setTimeout(() => {
       this._dwellTimer = null;
       this._pendingChunkIdx = -1;
-      if (!this._pointerInZone || !this._isChunkInteractive()) return;
+      if (!this._pointerInZone || !this._isChunkInteractive() || this._suppressHoverDuringReplay) return;
       this._cancelHoverPauseTimer();
       if (!this._hoverZonePaused) {
+        if (this._onHoverPause && this._onHoverPause() === false) return;
         this._hoverZonePaused = true;
-        if (this._onHoverPause) this._onHoverPause();
+        this._syncRhythmHoverPauseClass();
       }
       this._activateChunkHover(chunkIdx);
     }, delayMs);
@@ -882,6 +919,7 @@ export class SubtitleOverlay {
     this._activeCues.secondary = secondaryCue || null;
 
     if (pChanged) {
+      this._suppressHoverDuringReplay = false;
       this._cancelDwellTimer();
       this._hoveredWordEl = null;
       this._activeChunkIdx = -1;
@@ -935,8 +973,19 @@ export class SubtitleOverlay {
     }
   }
 
-  updateRhythmTime(currentTime, { isRepeatReplay = false } = {}) {
+  updateRhythmTime(currentTime, { isRepeatReplay = false, isReplayActive = false } = {}) {
     this._lastPlaybackTime = Number(currentTime) || 0;
+    const replayNow = Boolean(isReplayActive);
+    if (this._suppressHoverDuringReplay) {
+      if (
+        (this._wasReplayActive && !replayNow) ||
+        (!replayNow && Date.now() - this._replayClickAt > 250)
+      ) {
+        this._suppressHoverDuringReplay = false;
+        this._syncRhythmHoverPauseClass();
+      }
+    }
+    this._wasReplayActive = replayNow;
     const nextRepeat = Boolean(isRepeatReplay);
     if (nextRepeat !== this._isRepeatReplay) {
       this._isRepeatReplay = nextRepeat;
