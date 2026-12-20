@@ -1,7 +1,8 @@
 // Chrome Side Panel controller: connects to the active Netflix tab's content script
 // and renders the [자막], [설정], and [단축키] tabs cleanly beside the video.
 
-import { SettingsStore } from '../storage/settings.js';
+import { HOTKEY_ACTIONS, SettingsStore } from '../storage/settings.js';
+import { NON_REPEATABLE_ACTIONS, REPEAT_THROTTLE_MS } from '../content/hotkeys.js';
 import { extractEpisodeKey } from '../storage/ai-sync-cache.js';
 import { clearAllChunkCache } from '../storage/chunk-cache.js';
 import {
@@ -90,6 +91,9 @@ class SidePanelController {
     this._lastSelfHealAt = 0;
     this._retryTimers = [];
     this._healthTimer = null;
+    this._isRecordingHotkey = false;
+    this._lastPanelHotkeyCode = '';
+    this._lastPanelHotkeyAt = 0;
 
     this._bodyEl = document.getElementById('dlp-sp-body');
     this._brandDot = document.getElementById('dlp-brand-dot');
@@ -111,7 +115,8 @@ class SidePanelController {
 
     this._hotkeysProxy = {
       setRecording: (recording) => {
-        this._sendToActiveTab({ type: 'DLP_SET_RECORDING', recording: Boolean(recording) });
+        this._isRecordingHotkey = Boolean(recording);
+        this._sendToActiveTab({ type: 'DLP_SET_RECORDING', recording: this._isRecordingHotkey });
       },
     };
 
@@ -141,6 +146,9 @@ class SidePanelController {
     this.settingsTab = new SettingsTab({
       onUpdateTrack: (slot, patch) => {
         this.settings.updateTrack(slot, patch);
+      },
+      onUpdateRhythm: (patch) => {
+        this.settings.updateRhythm(patch);
       },
       onToggleDragMode: async (slot) => {
         const res = await this._sendToActiveTab({ type: 'DLP_TOGGLE_DRAG', slot });
@@ -310,7 +318,7 @@ class SidePanelController {
       });
     }
 
-    // Cmd+F / Ctrl+F inside Side Panel opens the subtitle search popup right below the [자막] tab
+    // Cmd+F / Ctrl+F opens subtitle search; other playback hotkeys forward directly to the active Netflix tab
     window.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
         e.preventDefault();
@@ -318,10 +326,55 @@ class SidePanelController {
           this._selectTab('subtitles');
         }
         this.subtitlesTab.openFind();
-      } else if (e.key === 'Escape' && this.activeTabName === 'subtitles' && this.subtitlesTab.isFindOpen()) {
+        return;
+      }
+      if (e.key === 'Escape' && this.activeTabName === 'subtitles' && this.subtitlesTab.isFindOpen()) {
         e.preventDefault();
         this.subtitlesTab.closeFind();
+        return;
       }
+      if (this._isRecordingHotkey || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.connected || !this.playbackActive || this.settings.get().enabled === false) return;
+
+      const target = e.target;
+      if (target && typeof target === 'object') {
+        const tag = String(target.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+        if (tag === 'INPUT') {
+          const inputType = String(target.type || 'text').toLowerCase();
+          if (!['range', 'checkbox', 'radio', 'button', 'color'].includes(inputType)) {
+            return;
+          }
+        }
+      }
+
+      const hotkeys = this.settings.get().hotkeys;
+      const code = e.code;
+      if (!hotkeys || !code) return;
+
+      let matchedAction = null;
+      for (const action of HOTKEY_ACTIONS) {
+        const entry = hotkeys[action];
+        if (entry && entry.enabled && entry.code === code) {
+          matchedAction = action;
+          break;
+        }
+      }
+      if (!matchedAction) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const nowMs = Date.now();
+      if (e.repeat) {
+        if (NON_REPEATABLE_ACTIONS.has(matchedAction)) return;
+        if (this._lastPanelHotkeyCode === code && nowMs - this._lastPanelHotkeyAt < REPEAT_THROTTLE_MS) {
+          return;
+        }
+      }
+      this._lastPanelHotkeyCode = code;
+      this._lastPanelHotkeyAt = nowMs;
+      this._sendToActiveTab({ type: 'DLP_HOTKEY_ACTION', action: matchedAction });
     });
 
     // Settings updates (from either this Side Panel or shortcut/content script)

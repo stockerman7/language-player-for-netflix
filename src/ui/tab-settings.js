@@ -1,8 +1,21 @@
 // [설정] Tab — Primary & Secondary subtitle configuration cards
 // with real-time overlay sync and chrome.storage.local persistence.
 
-import { WEIGHT_MAP } from '../storage/settings.js';
+import { DEFAULT_RHYTHM, WEIGHT_MAP } from '../storage/settings.js';
 import { t } from '../core/i18n.js';
+
+const STYLE_SLOTS = ['primary', 'secondary', 'rhythm'];
+
+function formatSignedSeconds(val) {
+  const n = Number(val) || 0;
+  if (Math.abs(n) < 0.005) return '0.00s';
+  if (n < 0) {
+    const dir = t('rhythmOffsetEarlier', undefined, 'Earlier');
+    return `${n.toFixed(2)}s (${dir})`;
+  }
+  const dir = t('rhythmOffsetLater', undefined, 'Later');
+  return `+${n.toFixed(2)}s (${dir})`;
+}
 
 function isForcedTrack(track) {
   return Boolean(track?.forced) || /--forced--/i.test(String(track?.label || ''));
@@ -29,8 +42,9 @@ function trackPreferenceKey(track) {
 }
 
 export class SettingsTab {
-  constructor({ onUpdateTrack, onToggleDragMode }) {
+  constructor({ onUpdateTrack, onUpdateRhythm, onToggleDragMode }) {
     this._onUpdateTrack = onUpdateTrack;
+    this._onUpdateRhythm = onUpdateRhythm;
     this._onToggleDragMode = onToggleDragMode;
 
     this._tracksSignature = '';
@@ -38,23 +52,25 @@ export class SettingsTab {
     this._lastDragSlot = null;
     this._subtabs = {};
     this._cards = {};
+    this._rhythmCard = null;
 
     this.el = document.createElement('div');
     this.el.className = 'dlp-panel';
     this.el.setAttribute('role', 'tabpanel');
 
-    // Fixed top 2-column segmented subtab bar (주 자막 | 보조 자막)
+    // Fixed top 3-column segmented subtab bar (주 자막 | 보조 자막 | 리듬)
     const subtabsWrap = document.createElement('div');
     subtabsWrap.className = 'dlp-style-subtabs';
 
     const segBar = document.createElement('div');
-    segBar.className = 'dlp-style-seg';
+    segBar.className = 'dlp-style-seg is-3';
     segBar.setAttribute('role', 'tablist');
     segBar.setAttribute('aria-label', t('styleSubtabAria', undefined, 'Select subtitle track'));
 
     const subtabDefs = [
       { slot: 'primary', label: t('slotPrimary', undefined, 'Primary') },
       { slot: 'secondary', label: t('slotSecondary', undefined, 'Secondary') },
+      { slot: 'rhythm', label: t('slotRhythm', undefined, 'Rhythm') },
     ];
     for (const def of subtabDefs) {
       const btn = document.createElement('button');
@@ -75,7 +91,9 @@ export class SettingsTab {
       btn.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
-          const nextSlot = def.slot === 'primary' ? 'secondary' : 'primary';
+          const idx = STYLE_SLOTS.indexOf(def.slot);
+          const dir = e.key === 'ArrowRight' ? 1 : -1;
+          const nextSlot = STYLE_SLOTS[(idx + dir + STYLE_SLOTS.length) % STYLE_SLOTS.length];
           this._selectSlot(nextSlot);
           this._subtabs[nextSlot].btn.focus();
         }
@@ -96,8 +114,9 @@ export class SettingsTab {
 
     this._cards.primary = this._buildCard('primary', t('slotPrimary', undefined, 'Primary'), 'PRIMARY');
     this._cards.secondary = this._buildCard('secondary', t('slotSecondary', undefined, 'Secondary'), 'SECONDARY');
+    this._rhythmCard = this._buildRhythmCard();
 
-    list.append(this._cards.primary.root, this._cards.secondary.root);
+    list.append(this._cards.primary.root, this._cards.secondary.root, this._rhythmCard.root);
     scroll.appendChild(list);
     this.el.append(subtabsWrap, scroll);
 
@@ -105,17 +124,17 @@ export class SettingsTab {
   }
 
   _selectSlot(slot) {
-    const next = slot === 'secondary' ? 'secondary' : 'primary';
+    const next = STYLE_SLOTS.includes(slot) ? slot : 'primary';
     this._activeSlot = next;
 
-    for (const key of ['primary', 'secondary']) {
+    for (const key of STYLE_SLOTS) {
       const isActive = key === next;
       const tab = this._subtabs[key];
       if (tab) {
         tab.btn.classList.toggle('is-active', isActive);
         tab.btn.setAttribute('aria-selected', String(isActive));
       }
-      const card = this._cards[key];
+      const card = key === 'rhythm' ? this._rhythmCard : this._cards[key];
       if (card) {
         card.root.style.display = isActive ? '' : 'none';
       }
@@ -123,6 +142,29 @@ export class SettingsTab {
 
     if (this._scrollEl) {
       this._scrollEl.scrollTop = 0;
+    }
+  }
+
+  _syncRhythmSubtabDot(cfg, primaryCfg) {
+    const tab = this._subtabs.rhythm;
+    if (!tab || !cfg) return;
+    const isEnabled = Boolean(cfg.enabled);
+    const primaryOff = !primaryCfg || primaryCfg.language === 'none';
+    const primaryHidden = !primaryOff && Boolean(primaryCfg.hidden);
+    const primaryVisible = !primaryOff && !primaryHidden;
+
+    tab.dot.classList.toggle('is-on', isEnabled && primaryVisible);
+    tab.dot.classList.toggle('is-hidden', isEnabled && primaryHidden);
+
+    const label = t('slotRhythm', undefined, 'Rhythm');
+    if (!isEnabled) {
+      tab.btn.title = t('styleDotOff', [label], `${label} · Off`);
+    } else if (primaryOff) {
+      tab.btn.title = t('rhythmStatusPausedOff', [label], `${label} · Inactive (Primary off)`);
+    } else if (primaryHidden) {
+      tab.btn.title = t('rhythmStatusPausedHidden', [label], `${label} · Paused (Primary hidden)`);
+    } else {
+      tab.btn.title = t('styleDotVisible', [label], `${label} · Visible`);
     }
   }
 
@@ -359,6 +401,269 @@ export class SettingsTab {
     return { wrap, val };
   }
 
+  _buildRhythmCard() {
+    const viewWrap = document.createElement('div');
+    viewWrap.className = 'dlp-rhythm-view';
+
+    const card = document.createElement('section');
+    card.className = 'dlp-card dlp-style-card';
+
+    // 1. Header: "리듬 RHYTHM" + Master ON/OFF switch
+    const header = document.createElement('div');
+    header.className = 'dlp-card-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'dlp-card-title';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = t('slotRhythm', undefined, 'Rhythm');
+    const tagSpan = document.createElement('span');
+    tagSpan.className = 'dlp-card-tag';
+    tagSpan.textContent = t('rhythmHeaderTag', undefined, 'RHYTHM');
+    titleWrap.append(titleSpan, tagSpan);
+
+    const switchWrap = document.createElement('label');
+    switchWrap.className = 'dlp-switch-wrap';
+    const stateLabel = document.createElement('span');
+    stateLabel.className = 'dlp-switch-label';
+    stateLabel.textContent = 'OFF';
+    const enabledSwitch = document.createElement('button');
+    enabledSwitch.type = 'button';
+    enabledSwitch.className = 'dlp-switch';
+    enabledSwitch.setAttribute('role', 'switch');
+    enabledSwitch.setAttribute('aria-checked', 'false');
+    enabledSwitch.setAttribute(
+      'aria-label',
+      t('rhythmToggleAria', undefined, 'Toggle Rhythm & Stress Visualization')
+    );
+    enabledSwitch.addEventListener('click', () => {
+      const next = enabledSwitch.getAttribute('aria-checked') !== 'true';
+      if (this._onUpdateRhythm) this._onUpdateRhythm({ enabled: next });
+    });
+    switchWrap.append(stateLabel, enabledSwitch);
+    header.append(titleWrap, switchWrap);
+
+    const pausedNote = document.createElement('div');
+    pausedNote.className = 'dlp-rhythm-paused-note';
+    pausedNote.style.display = 'none';
+
+    const controls = document.createElement('div');
+    controls.className = 'dlp-rhythm-controls';
+
+    // 2. Mode (3-way segmented): Always Pulse | Pulse on Repeat | Repeat Only
+    const modeField = this._createField(t('rhythmModeLabel', undefined, 'Playback Mode'));
+    const modeSeg = document.createElement('div');
+    modeSeg.className = 'dlp-segmented dlp-segmented-3';
+    const modeDefs = [
+      { id: 'always', label: t('rhythmModeAlways', undefined, 'Always Pulse') },
+      { id: 'repeat_pulse', label: t('rhythmModeRepeatPulse', undefined, 'Pulse on Repeat') },
+      { id: 'repeat_only', label: t('rhythmModeRepeatOnly', undefined, 'Repeat Only') },
+    ];
+    const modeButtons = {};
+    for (const def of modeDefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dlp-seg-btn';
+      btn.textContent = def.label;
+      btn.addEventListener('click', () => {
+        if (this._onUpdateRhythm) this._onUpdateRhythm({ mode: def.id });
+      });
+      modeButtons[def.id] = btn;
+      modeSeg.appendChild(btn);
+    }
+    const modeHint = document.createElement('div');
+    modeHint.className = 'dlp-rhythm-hint';
+    modeField.wrap.append(modeSeg, modeHint);
+
+    // 3. Pulse intensity slider (1.00x ~ 1.08x, step 0.01, default 1.05x)
+    const pulseField = this._createField(
+      t('rhythmPulseScaleLabel', undefined, 'Pulse Intensity'),
+      '1.05×'
+    );
+    const pulseSlider = this._createRange(1.0, 1.08, 0.01);
+    pulseSlider.addEventListener('input', () => {
+      const val = Math.round(Number(pulseSlider.value) * 100) / 100;
+      pulseField.val.textContent = `${val.toFixed(2)}×`;
+      if (this._onUpdateRhythm) this._onUpdateRhythm({ pulseScale: val });
+    });
+    pulseField.wrap.appendChild(pulseSlider);
+
+    // 4. Unstressed word opacity slider (50% ~ 100%, step 2%, default 62%)
+    const unstressedField = this._createField(
+      t('rhythmUnstressedOpacityLabel', undefined, 'Unstressed Word Opacity'),
+      '62%'
+    );
+    const unstressedSlider = this._createRange(50, 100, 2);
+    unstressedSlider.addEventListener('input', () => {
+      const val = Math.round(Number(unstressedSlider.value));
+      unstressedField.val.textContent = `${val}%`;
+      if (this._onUpdateRhythm) this._onUpdateRhythm({ unstressedOpacity: val });
+    });
+    unstressedField.wrap.appendChild(unstressedSlider);
+
+    // 5. Box highlight opacity slider (10% ~ 50%, step 1%, default 26%)
+    const boxField = this._createField(
+      t('rhythmBoxOpacityLabel', undefined, 'Box Highlight Opacity'),
+      '26%'
+    );
+    const boxSlider = this._createRange(10, 50, 1);
+    boxSlider.addEventListener('input', () => {
+      const val = Math.round(Number(boxSlider.value));
+      boxField.val.textContent = `${val}%`;
+      if (this._onUpdateRhythm) this._onUpdateRhythm({ boxOpacity: val });
+    });
+    boxField.wrap.appendChild(boxSlider);
+
+    // 6. Timing fine-offset slider (-0.50s ~ +0.50s, step 0.05s, default 0.00s)
+    const offsetField = this._createField(
+      t('rhythmTimingOffsetLabel', undefined, 'Timing Fine-Offset'),
+      '0.00s'
+    );
+    const offsetSlider = this._createRange(-0.5, 0.5, 0.05);
+    offsetSlider.addEventListener('input', () => {
+      const val = Math.round(Number(offsetSlider.value) * 100) / 100 || 0;
+      offsetField.val.textContent = formatSignedSeconds(val);
+      if (this._onUpdateRhythm) this._onUpdateRhythm({ timingOffset: val });
+    });
+    offsetField.wrap.appendChild(offsetSlider);
+
+    // 7. Reset rhythm parameters to defaults (keeps current ON/OFF toggle intact)
+    const footer = document.createElement('div');
+    footer.className = 'dlp-rhythm-footer';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'dlp-btn dlp-rhythm-reset-btn';
+    resetBtn.textContent = t('rhythmResetBtn', undefined, 'Reset to defaults');
+    resetBtn.addEventListener('click', () => {
+      if (this._onUpdateRhythm) {
+        this._onUpdateRhythm({
+          mode: DEFAULT_RHYTHM.mode,
+          pulseScale: DEFAULT_RHYTHM.pulseScale,
+          unstressedOpacity: DEFAULT_RHYTHM.unstressedOpacity,
+          boxOpacity: DEFAULT_RHYTHM.boxOpacity,
+          timingOffset: DEFAULT_RHYTHM.timingOffset,
+        });
+      }
+    });
+    footer.appendChild(resetBtn);
+
+    controls.append(
+      modeField.wrap,
+      pulseField.wrap,
+      unstressedField.wrap,
+      boxField.wrap,
+      offsetField.wrap,
+      footer
+    );
+
+    card.append(header, controls);
+    viewWrap.append(card, pausedNote);
+
+    return {
+      root: viewWrap,
+      card,
+      pausedNote,
+      controls,
+      stateLabel,
+      enabledSwitch,
+      modeButtons,
+      modeHint,
+      pulseSlider,
+      pulseVal: pulseField.val,
+      unstressedSlider,
+      unstressedVal: unstressedField.val,
+      boxSlider,
+      boxVal: boxField.val,
+      offsetSlider,
+      offsetVal: offsetField.val,
+      resetBtn,
+    };
+  }
+
+  _syncRhythmCard(cfg, primaryCfg) {
+    const c = this._rhythmCard;
+    if (!c || !cfg) return;
+    const isEnabled = Boolean(cfg.enabled);
+    const primaryOff = !primaryCfg || primaryCfg.language === 'none';
+    const primaryHidden = !primaryOff && Boolean(primaryCfg.hidden);
+    const primaryVisible = !primaryOff && !primaryHidden;
+    const blocked = !primaryVisible;
+
+    c.enabledSwitch.setAttribute('aria-checked', String(isEnabled));
+    c.stateLabel.textContent = isEnabled ? 'ON' : 'OFF';
+    c.controls.classList.toggle('is-dimmed', !isEnabled || blocked);
+    c.controls.classList.toggle('is-blocked', blocked);
+
+    if (blocked) {
+      c.pausedNote.style.display = '';
+      c.pausedNote.textContent = primaryOff
+        ? t(
+            'rhythmPausedOffNote',
+            undefined,
+            'Primary subtitle is off. Rhythm will activate automatically when enabled.'
+          )
+        : t(
+            'rhythmPausedHiddenNote',
+            undefined,
+            'Primary subtitle is hidden. Rhythm is paused and resumes when shown.'
+          );
+    } else {
+      c.pausedNote.style.display = 'none';
+    }
+
+    const mode = cfg.mode || DEFAULT_RHYTHM.mode;
+    for (const [id, btn] of Object.entries(c.modeButtons)) {
+      btn.classList.toggle('is-active', id === mode);
+      btn.disabled = blocked;
+    }
+    if (mode === 'always') {
+      c.modeHint.textContent = t(
+        'rhythmModeHintAlways',
+        undefined,
+        'Always highlights stressed words with a box and subtle pulse.'
+      );
+    } else if (mode === 'repeat_only') {
+      c.modeHint.textContent = t(
+        'rhythmModeHintRepeatOnly',
+        undefined,
+        'Hidden during normal playback; activates pulse only on subtitle step/repeat (, / .) or 1-shot replay.'
+      );
+    } else {
+      c.modeHint.textContent = t(
+        'rhythmModeHintRepeatPulse',
+        undefined,
+        'Glides cleanly during normal playback and pulses on subtitle step/repeat (, / .) or sentence click.'
+      );
+    }
+
+    const pulseScale = Number(cfg.pulseScale ?? DEFAULT_RHYTHM.pulseScale);
+    c.pulseSlider.value = String(pulseScale);
+    c.pulseSlider.disabled = blocked;
+    c.pulseVal.textContent = `${pulseScale.toFixed(2)}×`;
+
+    const unstressedOpacity = Number(cfg.unstressedOpacity ?? DEFAULT_RHYTHM.unstressedOpacity);
+    c.unstressedSlider.value = String(unstressedOpacity);
+    c.unstressedSlider.disabled = blocked;
+    c.unstressedVal.textContent = `${unstressedOpacity}%`;
+
+    const boxOpacity = Number(cfg.boxOpacity ?? DEFAULT_RHYTHM.boxOpacity);
+    c.boxSlider.value = String(boxOpacity);
+    c.boxSlider.disabled = blocked;
+    c.boxVal.textContent = `${boxOpacity}%`;
+
+    const timingOffset = Number(cfg.timingOffset ?? DEFAULT_RHYTHM.timingOffset);
+    c.offsetSlider.value = String(timingOffset);
+    c.offsetSlider.disabled = blocked;
+    c.offsetVal.textContent = formatSignedSeconds(timingOffset);
+
+    const isDefault =
+      mode === DEFAULT_RHYTHM.mode &&
+      Math.abs(pulseScale - DEFAULT_RHYTHM.pulseScale) < 0.001 &&
+      unstressedOpacity === DEFAULT_RHYTHM.unstressedOpacity &&
+      boxOpacity === DEFAULT_RHYTHM.boxOpacity &&
+      Math.abs(timingOffset - DEFAULT_RHYTHM.timingOffset) < 0.005;
+    c.resetBtn.disabled = blocked || isDefault;
+  }
+
   _createRange(min, max, step) {
     const input = document.createElement('input');
     input.type = 'range';
@@ -386,8 +691,10 @@ export class SettingsTab {
 
     this._syncCard('primary', settings.primary, adapterState.primary, dragSlot === 'primary');
     this._syncCard('secondary', settings.secondary, adapterState.secondary, dragSlot === 'secondary');
+    this._syncRhythmCard(settings.rhythm || DEFAULT_RHYTHM, settings.primary);
     this._syncSubtabDot('primary', settings.primary);
     this._syncSubtabDot('secondary', settings.secondary);
+    this._syncRhythmSubtabDot(settings.rhythm || DEFAULT_RHYTHM, settings.primary);
   }
 
   _populateLanguageOptions(slot, tracks) {

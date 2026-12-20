@@ -112,11 +112,24 @@ class NetflixLanguagePlayerApp {
 
     this.ui = null;
     this._lastEnabled = true;
+    this._lastAiSyncEnabled = false;
+    this._lastTrackLangSig = '';
+    this._lastHiddenSig = '';
     this._anchoredCueId = null;
+    this._anchoredCueStart = 0;
+    this._anchoredCueEnd = 0;
+    this._anchorSetAt = 0;
     this._anchorExpiry = 0;
+    this._anchorSettled = false;
     this._clipPlaySeq = 0;
     this._activeClipStop = null;
     this._lastFinishedBookmarkClip = null;
+    this._lastFinishedSubtitleReplay = null;
+    this._rhythmRepeatCue = null;
+    this._rhythmRepeatSetAt = 0;
+    this._rhythmRepeatLanded = false;
+    this._rhythmTrackSig = '';
+    this._rhythmPrimaryIsEnglish = true;
     this._bookmarkFilterActive = false;
     this._starredKeys = new Set();
     this._lastPushedPrimaryIndex = -2;
@@ -175,12 +188,16 @@ class NetflixLanguagePlayerApp {
 
   async init() {
     await this.settings.load();
+    const initialSettings = this.settings.get();
     this._lastEnabled = this.isEnabled();
-    this._lastChunkEnabled = Boolean(this.settings.get().chunkEnabled);
-    this._lastChunkApiSig = this._getChunkApiSignature(this.settings.get());
-    this._lastChunkFilterSig = this._getChunkFilterSignature(this.settings.get());
+    this._lastAiSyncEnabled = Boolean(initialSettings.aiSync?.enabled);
+    this._lastTrackLangSig = `${initialSettings.primary?.language || ''}|${initialSettings.secondary?.language || ''}`;
+    this._lastHiddenSig = `${initialSettings.primary?.hidden ? '1' : '0'}|${initialSettings.secondary?.hidden ? '1' : '0'}`;
+    this._lastChunkEnabled = Boolean(initialSettings.chunkEnabled);
+    this._lastChunkApiSig = this._getChunkApiSignature(initialSettings);
+    this._lastChunkFilterSig = this._getChunkFilterSignature(initialSettings);
     this.adapter.setNativeSuppression(this._lastEnabled);
-    this.adapter.setAiSyncEnabled(Boolean(this.settings.get().aiSync?.enabled));
+    this.adapter.setAiSyncEnabled(this._lastAiSyncEnabled);
     this._syncPreferencesToAdapter();
 
     this.clock.start();
@@ -190,12 +207,26 @@ class NetflixLanguagePlayerApp {
 
     // Clear rapid-step anchor & cancel active clip only on real user seeks or out-of-clip jumps
     this.clock.onUserSeek((seekEvent) => {
-      this._anchoredCueId = null;
-      this._anchorExpiry = 0;
-      if (this.ui && typeof this.ui.dismissHover === 'function') {
-        this.ui.dismissHover({ resume: false });
+      const now = Date.now();
+      const targetTime =
+        seekEvent && typeof seekEvent.targetTime === 'number' ? seekEvent.targetTime : null;
+      const isOwnTimelineSnap =
+        Boolean(seekEvent && seekEvent.owner === 'timeline') &&
+        Boolean(this._anchoredCueId) &&
+        now - this._anchorSetAt <= 2500 &&
+        targetTime !== null &&
+        targetTime >= this._anchoredCueStart - 5.0 &&
+        targetTime <= this._anchoredCueStart + 1.5;
+
+      if (!isOwnTimelineSnap) {
+        this._clearSeekAnchor();
+        this._rhythmRepeatCue = null;
+        this._rhythmRepeatLanded = false;
+        if (this.ui && typeof this.ui.dismissHover === 'function') {
+          this.ui.dismissHover({ resume: false });
+        }
+        this._hoverPausedByChunk = false;
       }
-      this._hoverPausedByChunk = false;
       if (this.settings.get().chunkEnabled && this.isPlaybackActive()) {
         this._abortChunkPipeline();
         this._lastChunkCheckIdx = -2;
@@ -214,11 +245,21 @@ class NetflixLanguagePlayerApp {
           this._lastFinishedBookmarkClip = null;
         }
       }
+      if (this._lastFinishedSubtitleReplay) {
+        const finishedGuard = {
+          start: this._lastFinishedSubtitleReplay.start,
+          stopAt: this._lastFinishedSubtitleReplay.end,
+        };
+        if (shouldCancelBookmarkClipOnSeek(finishedGuard, seekEvent)) {
+          this._lastFinishedSubtitleReplay = null;
+        }
+      }
     });
 
     this.settings.subscribe((nextSettings) => {
       const nextEnabled = nextSettings.enabled !== false;
-      if (nextEnabled !== this._lastEnabled) {
+      const enabledChanged = nextEnabled !== this._lastEnabled;
+      if (enabledChanged) {
         this._lastEnabled = nextEnabled;
         this.adapter.setNativeSuppression(nextEnabled);
         if (this.ui && this.isPlaybackActive() && typeof this.ui.showToast === 'function') {
@@ -226,6 +267,16 @@ class NetflixLanguagePlayerApp {
         }
         log(`Extension toggled ${nextEnabled ? 'ON' : 'OFF'}`);
       }
+
+      const nextAiSyncEnabled = Boolean(nextSettings.aiSync?.enabled);
+      const nextTrackLangSig = `${nextSettings.primary?.language || ''}|${nextSettings.secondary?.language || ''}`;
+      const nextHiddenSig = `${nextSettings.primary?.hidden ? '1' : '0'}|${nextSettings.secondary?.hidden ? '1' : '0'}`;
+      const aiSyncEnabledChanged = nextAiSyncEnabled !== this._lastAiSyncEnabled;
+      const trackLangChanged = nextTrackLangSig !== this._lastTrackLangSig;
+      const hiddenChanged = nextHiddenSig !== this._lastHiddenSig;
+      this._lastAiSyncEnabled = nextAiSyncEnabled;
+      this._lastTrackLangSig = nextTrackLangSig;
+      this._lastHiddenSig = nextHiddenSig;
 
       const nextChunkEnabled = Boolean(nextSettings.chunkEnabled);
       const nextChunkApiSig = this._getChunkApiSignature(nextSettings);
@@ -293,18 +344,32 @@ class NetflixLanguagePlayerApp {
         }
       }
 
-      this.adapter.setAiSyncEnabled(Boolean(nextSettings.aiSync?.enabled));
-      this._syncPreferencesToAdapter();
+      this.adapter.setAiSyncEnabled(nextAiSyncEnabled);
+      if (trackLangChanged) {
+        this._syncPreferencesToAdapter();
+      }
       this._syncUi();
       if (nextChunkEnabled && (chunkToggled || chunkApiChanged)) {
         this._lastChunkCheckIdx = -2;
         this._maybeRunChunkPipeline({ force: true });
       }
-      this._pushStateToSidePanel();
+      // Skip full cue-snapshot IPC to Side Panel on pure style/rhythm slider drags (zero drag jank)
+      if (
+        enabledChanged ||
+        aiSyncEnabledChanged ||
+        trackLangChanged ||
+        hiddenChanged ||
+        chunkToggled ||
+        chunkApiChanged ||
+        chunkFilterChanged
+      ) {
+        this._pushStateToSidePanel();
+      }
     });
 
     this.adapter.subscribe((state) => {
-      this._anchoredCueId = null;
+      this._clearSeekAnchor();
+      this._rhythmTrackSig = '';
       // Sync pathname immediately when cues arrive so a delayed _routeTimer tick never cancels a fresh modal
       const currentEpKey = extractEpisodeKey(location.pathname);
       const episodeChanged = currentEpKey !== this._lastEpisodeKey;
@@ -499,12 +564,23 @@ class NetflixLanguagePlayerApp {
         const next = Boolean(message.active);
         if (this._bookmarkFilterActive !== next) {
           this._bookmarkFilterActive = next;
-          this._anchoredCueId = null;
-          this._anchorExpiry = 0;
-          if (!next) this._cancelBookmarkClipPlayback();
+          this._clearSeekAnchor();
+          if (!next) {
+            this._rhythmRepeatCue = null;
+            this._rhythmRepeatLanded = false;
+            this._cancelBookmarkClipPlayback();
+          }
           this._pushStateToSidePanel();
         }
         safeSendResponse({ ok: true, bookmarkFilterActive: this._bookmarkFilterActive });
+        return;
+      }
+
+      if (message.type === 'DLP_HOTKEY_ACTION' && typeof message.action === 'string') {
+        if (this.isPlaybackActive() && this.isEnabled()) {
+          this.handleHotkeyAction(message.action);
+        }
+        safeSendResponse({ ok: true });
         return;
       }
 
@@ -899,10 +975,102 @@ class NetflixLanguagePlayerApp {
     return this._starredKeys;
   }
 
+  _clearSeekAnchor() {
+    this._anchoredCueId = null;
+    this._anchoredCueStart = 0;
+    this._anchoredCueEnd = 0;
+    this._anchorSetAt = 0;
+    this._anchorExpiry = 0;
+    this._anchorSettled = false;
+  }
+
+  _setSeekAnchor(cue, now = Date.now()) {
+    if (!cue) {
+      this._clearSeekAnchor();
+      return;
+    }
+    this._anchoredCueId = cue.id || cue.cueId || null;
+    this._anchoredCueStart = Number.isFinite(cue.start) ? cue.start : 0;
+    this._anchoredCueEnd = Number.isFinite(cue.end) ? cue.end : this._anchoredCueStart;
+    this._anchorSetAt = now;
+    this._anchorExpiry = now + 2500;
+    this._anchorSettled = false;
+  }
+
+  _resolveActiveSeekAnchor(primaryCues, time, now = Date.now()) {
+    if (!this._anchoredCueId || now > this._anchorExpiry) return null;
+    if (!this._anchorSettled) return this._anchoredCueId;
+    const idx = cueIndexAt(primaryCues, time);
+    const curCue = idx >= 0 ? primaryCues[idx] : null;
+    if (curCue && curCue.id === this._anchoredCueId) {
+      return this._anchoredCueId;
+    }
+    if (time >= this._anchoredCueStart - 0.5 && time <= this._anchoredCueEnd + 0.12) {
+      return this._anchoredCueId;
+    }
+    this._clearSeekAnchor();
+    return null;
+  }
+
+  _isPrimaryTrackEnglish(state) {
+    const primary = state?.primary;
+    const cues = primary?.cues || [];
+    const sig = `${state?.generation || 0}|${primary?.track?.id || ''}|${primary?.track?.language || ''}|${cues.length}`;
+    if (sig !== this._rhythmTrackSig) {
+      this._rhythmTrackSig = sig;
+      this._rhythmPrimaryIsEnglish =
+        cues.length > 0 ? isEnglishSubtitleTrack(primary?.track, cues) : true;
+    }
+    return this._rhythmPrimaryIsEnglish;
+  }
+
+  _isRhythmRepeatReplayActive(currentTime, primaryCue) {
+    if (this._activeClipStop) {
+      if (this._activeClipStop.isSubtitleReplay) {
+        return Boolean(primaryCue && primaryCue.id === this._activeClipStop.clipId);
+      }
+      return Boolean(
+        this._activeClipStop.armed ||
+          (currentTime >= this._activeClipStop.start - 0.5 &&
+            currentTime <= this._activeClipStop.end + 0.5)
+      );
+    }
+
+    const target = this._rhythmRepeatCue;
+    if (!target) return false;
+
+    const matchesCue =
+      Boolean(primaryCue && primaryCue.id === target.id) ||
+      (currentTime >= target.start - 0.25 && currentTime <= target.end + 0.15);
+
+    if (!this._rhythmRepeatLanded) {
+      if (matchesCue) {
+        this._rhythmRepeatLanded = true;
+        return true;
+      }
+      if (Date.now() - this._rhythmRepeatSetAt > 4000) {
+        this._rhythmRepeatCue = null;
+      }
+      return false;
+    }
+
+    if (
+      (primaryCue && primaryCue.id !== target.id) ||
+      currentTime > target.end + 0.15 ||
+      currentTime < target.start - 0.5
+    ) {
+      this._rhythmRepeatCue = null;
+      this._rhythmRepeatLanded = false;
+      return false;
+    }
+    return true;
+  }
+
   _cancelBookmarkClipPlayback() {
     this._clipPlaySeq += 1;
     this._activeClipStop = null;
     this._lastFinishedBookmarkClip = null;
+    this._lastFinishedSubtitleReplay = null;
   }
 
   _checkRoute() {
@@ -911,8 +1079,10 @@ class NetflixLanguagePlayerApp {
       const episodeChanged = nextEpKey !== this._lastEpisodeKey;
       this._lastPathname = location.pathname;
       this._lastEpisodeKey = nextEpKey;
-      this._anchoredCueId = null;
-      this._anchorExpiry = 0;
+      this._clearSeekAnchor();
+      this._rhythmRepeatCue = null;
+      this._rhythmRepeatLanded = false;
+      this._rhythmTrackSig = '';
       this._bookmarkFilterActive = false;
       this._starredKeys = new Set();
       this._cancelBookmarkClipPlayback();
@@ -943,12 +1113,33 @@ class NetflixLanguagePlayerApp {
         const secondaryCues = state.secondary.cues;
         const pIdx = cueIndexAt(primaryCues, currentTime);
         const sIdx = cueIndexAt(secondaryCues, currentTime);
+        const primaryCue = pIdx >= 0 ? primaryCues[pIdx] : null;
+        const secondaryCue = sIdx >= 0 ? secondaryCues[sIdx] : null;
+        const paused = this.clock.isPaused();
+        const seeking = this.clock.isSeeking();
+        const nowMs = Date.now();
+
+        // Auto-release seek anchor once playback settles and moves past the anchored cue
+        if (this._anchoredCueId && this._anchorSettled && !seeking) {
+          if (
+            (primaryCue && primaryCue.id !== this._anchoredCueId) ||
+            currentTime > this._anchoredCueEnd + 0.12 ||
+            currentTime < this._anchoredCueStart - 0.5
+          ) {
+            this._clearSeekAnchor();
+          }
+        }
+
+        const primaryIsEnglish = this._isPrimaryTrackEnglish(state);
+        const isRepeatReplay = this._isRhythmRepeatReplayActive(currentTime, primaryCue);
 
         this.ui.renderTime({
           currentTime,
-          primaryCue: pIdx >= 0 ? primaryCues[pIdx] : null,
-          secondaryCue: sIdx >= 0 ? secondaryCues[sIdx] : null,
+          primaryCue,
+          secondaryCue,
           primaryIndex: pIdx,
+          primaryIsEnglish,
+          isRepeatReplay,
         });
 
         if (
@@ -961,10 +1152,6 @@ class NetflixLanguagePlayerApp {
           this._maybeRunChunkPipeline();
         }
 
-        const paused = this.clock.isPaused();
-        const seeking = this.clock.isSeeking();
-        const nowMs = Date.now();
-
         if (this._activeClipStop) {
           const tracker = this._activeClipStop;
           const action = stepBookmarkClipTracker(tracker, {
@@ -975,9 +1162,16 @@ class NetflixLanguagePlayerApp {
           });
           if (action === 'pause') {
             this._activeClipStop = null;
-            this._anchoredCueId = null;
-            this._anchorExpiry = 0;
-            if (!tracker.isSubtitleReplay) {
+            this._clearSeekAnchor();
+            if (tracker.isSubtitleReplay) {
+              this._lastFinishedSubtitleReplay = {
+                id: tracker.clipId,
+                start: tracker.start,
+                end: tracker.end,
+                finishedAt: nowMs,
+                sawPaused: paused,
+              };
+            } else {
               this._lastFinishedBookmarkClip = {
                 id: tracker.clipId,
                 start: tracker.start,
@@ -1002,6 +1196,15 @@ class NetflixLanguagePlayerApp {
             nowMs - this._lastFinishedBookmarkClip.finishedAt > 1500
           ) {
             this._lastFinishedBookmarkClip = null;
+          }
+        } else if (this._lastFinishedSubtitleReplay) {
+          if (paused) {
+            this._lastFinishedSubtitleReplay.sawPaused = true;
+          } else if (
+            this._lastFinishedSubtitleReplay.sawPaused ||
+            nowMs - this._lastFinishedSubtitleReplay.finishedAt > 1500
+          ) {
+            this._lastFinishedSubtitleReplay = null;
           }
         }
         const shouldPushTime =
@@ -1037,6 +1240,8 @@ class NetflixLanguagePlayerApp {
       this.handleToggleBookmarkFilter();
     } else if (action === 'toggleChunk') {
       this.handleToggleChunkMode();
+    } else if (action === 'toggleRhythm') {
+      this.handleToggleRhythmMode();
     } else if (action === 'togglePrimaryHide') {
       this.handleToggleSubtitleHide('primary');
     } else if (action === 'toggleSecondaryHide') {
@@ -1120,8 +1325,9 @@ class NetflixLanguagePlayerApp {
   async handleToggleBookmarkFilter() {
     if (this._bookmarkFilterActive) {
       this._bookmarkFilterActive = false;
-      this._anchoredCueId = null;
-      this._anchorExpiry = 0;
+      this._clearSeekAnchor();
+      this._rhythmRepeatCue = null;
+      this._rhythmRepeatLanded = false;
       this._cancelBookmarkClipPlayback();
       this._pushStateToSidePanel();
       if (this.ui && typeof this.ui.showToast === 'function') {
@@ -1146,8 +1352,7 @@ class NetflixLanguagePlayerApp {
     }
 
     this._bookmarkFilterActive = true;
-    this._anchoredCueId = null;
-    this._anchorExpiry = 0;
+    this._clearSeekAnchor();
     this._pushStateToSidePanel();
     if (this.ui && typeof this.ui.showToast === 'function') {
       this.ui.showToast(
@@ -1160,6 +1365,26 @@ class NetflixLanguagePlayerApp {
     const next = !Boolean(this.settings.get().chunkEnabled);
     await this.settings.update({ chunkEnabled: next });
     this._focusVideoPlayer();
+  }
+
+  async handleToggleRhythmMode() {
+    const s = this.settings.get();
+    const next = !Boolean(s.rhythm?.enabled);
+    await this.settings.updateRhythm({ enabled: next });
+    this._focusVideoPlayer();
+    if (this.ui && typeof this.ui.showToast === 'function') {
+      const primaryBlocked = Boolean(s.primary?.language === 'none' || s.primary?.hidden);
+      const msg = next
+        ? primaryBlocked
+          ? t(
+              'toastRhythmOnWaiting',
+              undefined,
+              'Rhythm Mode ON (activates when primary subtitle is visible)'
+            )
+          : t('toastRhythmOn', undefined, 'Rhythm Mode ON')
+        : t('toastRhythmOff', undefined, 'Rhythm Mode OFF');
+      this.ui.showToast(msg);
+    }
   }
 
   async handleToggleSubtitleHide(slot) {
@@ -1303,9 +1528,13 @@ class NetflixLanguagePlayerApp {
   async seekToCue(cue) {
     if (!cue || !Number.isFinite(cue.start)) return;
     this._cancelBookmarkClipPlayback();
-    this._anchoredCueId = cue.id;
-    this._anchorExpiry = Date.now() + 2500;
+    this._rhythmRepeatCue = null;
+    this._rhythmRepeatLanded = false;
+    this._setSeekAnchor(cue);
     const res = await this.clock.seek(cue.start, { cueId: cue.id });
+    if (this._anchoredCueId === cue.id && res && res.status === 'settled') {
+      this._anchorSettled = true;
+    }
     log(`Seek cue -> ${cue.start.toFixed(2)}s (${res.status})`, cue.text.slice(0, 40));
   }
 
@@ -1317,9 +1546,12 @@ class NetflixLanguagePlayerApp {
     if (!tracker) return;
 
     this._lastFinishedBookmarkClip = null;
+    this._lastFinishedSubtitleReplay = null;
+    this._rhythmRepeatCue = null;
+    this._rhythmRepeatLanded = false;
     this._activeClipStop = tracker;
-    this._anchoredCueId = clip.id || clip.cueId || null;
-    this._anchorExpiry = nowMs + 2500;
+    const anchorId = clip.id || clip.cueId || null;
+    this._setSeekAnchor({ id: anchorId, start: clip.start, end: clip.end }, nowMs);
 
     const res = await this.clock.seek(clip.start, {
       cueId: clip.cueId || clip.id || null,
@@ -1330,6 +1562,9 @@ class NetflixLanguagePlayerApp {
     if (res && (res.status === 'cancelled' || res.status === 'failed' || res.status === 'timeout')) {
       this._activeClipStop = null;
       return;
+    }
+    if (this._anchoredCueId === anchorId) {
+      this._anchorSettled = true;
     }
 
     if (this.clock.isPaused()) {
@@ -1353,7 +1588,7 @@ class NetflixLanguagePlayerApp {
 
     const now = Date.now();
     const time = this.clock.getTime();
-    const activeAnchor = now <= this._anchorExpiry ? this._anchoredCueId : null;
+    const activeAnchor = this._resolveActiveSeekAnchor(primaryCues, time, now);
 
     if (this._bookmarkFilterActive) {
       const bookmarkClips = buildBookmarkClips(primaryCues, this._starredKeys);
@@ -1374,17 +1609,38 @@ class NetflixLanguagePlayerApp {
       return;
     }
 
+    const finishedSubtitleReplay = this._lastFinishedSubtitleReplay;
+    const effectiveAnchor = activeAnchor || (finishedSubtitleReplay ? finishedSubtitleReplay.id : null);
+    const resumedFromAutoPause = Boolean(finishedSubtitleReplay);
+
     this._cancelBookmarkClipPlayback();
     if (this.ui && typeof this.ui.dismissChunkHover === 'function') {
       this.ui.dismissChunkHover({ resume: false });
     }
-    const cue = targetCue(primaryCues, time, activeAnchor, direction);
+    this._hoverPausedByChunk = false;
+
+    const cue = targetCue(primaryCues, time, effectiveAnchor, direction);
     if (!cue) return;
 
-    this._anchoredCueId = cue.id;
-    this._anchorExpiry = now + 2500;
+    // '/' (repeat) performs a 1-shot cue replay with auto-pause at cue.end - 0.025s
+    if (direction === 'repeat') {
+      await this.playSingleCueReplay(cue);
+      return;
+    }
 
-    const res = await this.clock.seek(cue.start, { cueId: cue.id });
+    this._setSeekAnchor(cue, now);
+    this._rhythmRepeatCue = { id: cue.id, start: cue.start, end: cue.end };
+    this._rhythmRepeatSetAt = now;
+    this._rhythmRepeatLanded = false;
+
+    const seekOpts = { cueId: cue.id };
+    if (resumedFromAutoPause) {
+      seekOpts.resume = true;
+    }
+    const res = await this.clock.seek(cue.start, seekOpts);
+    if (this._anchoredCueId === cue.id && res && res.status === 'settled') {
+      this._anchorSettled = true;
+    }
     log(
       `Hotkey [${direction}] ${time.toFixed(2)}s -> ${cue.start.toFixed(2)}s (${res.status}, landed=${Number(res.landedTime ?? 0).toFixed(2)}s)`,
       cue.text.slice(0, 40)
@@ -2378,16 +2634,17 @@ class NetflixLanguagePlayerApp {
       },
       token,
       nowMs,
-      0 // tail already applied via cue.end - 0.025s
+      { stopTailSec: 0, isSubtitleReplay: true }
     );
     if (!tracker) return;
-    tracker.isSubtitleReplay = true;
 
     this._hoverPausedByChunk = false;
     this._lastFinishedBookmarkClip = null;
+    this._lastFinishedSubtitleReplay = null;
+    this._rhythmRepeatCue = null;
+    this._rhythmRepeatLanded = false;
     this._activeClipStop = tracker;
-    this._anchoredCueId = cue.id;
-    this._anchorExpiry = nowMs + 2500;
+    this._setSeekAnchor(cue, nowMs);
 
     const res = await this.clock.seek(cue.start, {
       cueId: cue.id,
@@ -2398,6 +2655,9 @@ class NetflixLanguagePlayerApp {
     if (res && (res.status === 'cancelled' || res.status === 'failed' || res.status === 'timeout')) {
       this._activeClipStop = null;
       return;
+    }
+    if (this._anchoredCueId === cue.id) {
+      this._anchorSettled = true;
     }
 
     if (this.clock.isPaused()) {

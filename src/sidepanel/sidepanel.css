@@ -1129,19 +1129,26 @@ html, body {
   border: 1px solid var(--border);
 }
 
+.dlp-style-seg.is-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .dlp-style-subtab {
   height: 32px;
+  min-width: 0;
+  padding: 0 6px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -1839,5 +1846,60 @@ html, body {
   font-size: 11px;
   color: var(--text-muted);
   line-height: 1.35;
+}
+
+/* ============ [Style] > [Rhythm] Sub-tab Controls ============ */
+.dlp-rhythm-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dlp-rhythm-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 2px;
+  transition: opacity 150ms ease;
+}
+
+.dlp-rhythm-controls.is-dimmed {
+  opacity: 0.52;
+}
+
+.dlp-rhythm-controls.is-blocked {
+  pointer-events: none;
+}
+
+.dlp-rhythm-paused-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--warn);
+  background: rgba(251, 191, 36, 0.09);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 10px;
+  padding: 11px 13px;
+  word-break: keep-all;
+}
+
+.dlp-rhythm-hint {
+  font-size: 11px;
+  line-height: 1.48;
+  min-height: calc(1.48em * 2);
+  word-break: keep-all;
+  color: var(--text-muted);
+}
+
+.dlp-rhythm-footer {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+}
+
+.dlp-rhythm-reset-btn {
+  width: 100%;
+  height: 34px;
 }
 

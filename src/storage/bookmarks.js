@@ -175,7 +175,7 @@ export function createBookmarkClipTracker(
   clip,
   token,
   nowMs = Date.now(),
-  tailSec = BOOKMARK_CLIP_STOP_TAIL_SEC
+  tailOrOptions = BOOKMARK_CLIP_STOP_TAIL_SEC
 ) {
   if (!clip || !Number.isFinite(clip.start)) return null;
   const start = Math.max(0, Number(clip.start));
@@ -183,7 +183,10 @@ export function createBookmarkClipTracker(
     start + 0.15,
     Number.isFinite(clip.end) ? Number(clip.end) : start + 0.15
   );
-  const effectiveTail = Number.isFinite(tailSec) ? tailSec : BOOKMARK_CLIP_STOP_TAIL_SEC;
+  const opts = tailOrOptions && typeof tailOrOptions === 'object' ? tailOrOptions : null;
+  const rawTail = opts ? opts.stopTailSec : tailOrOptions;
+  const effectiveTail = Number.isFinite(rawTail) ? rawTail : BOOKMARK_CLIP_STOP_TAIL_SEC;
+  const isSubtitleReplay = Boolean(opts ? opts.isSubtitleReplay : clip.isSubtitleReplay);
   return {
     token,
     clipId: clip.id || clip.cueId || null,
@@ -198,6 +201,7 @@ export function createBookmarkClipTracker(
     enteredClip: false,
     sawPlaying: false,
     resumeRetried: false,
+    isSubtitleReplay,
   };
 }
 
@@ -260,7 +264,7 @@ export function shouldCancelBookmarkClipOnSeek(tracker, seekEvent) {
   if (seekEvent.owner === 'timeline') {
     const target = Number(seekEvent.targetTime);
     if (!Number.isFinite(target)) return true;
-    const minBound = Math.max(0, tracker.start - 2.5);
+    const minBound = Math.max(0, tracker.start - Math.max(5.0, BOOKMARK_CLIP_ENTRY_LEAD_SEC + 0.5));
     const maxBound = tracker.stopAt + 0.5;
     return target < minBound || target > maxBound;
   }

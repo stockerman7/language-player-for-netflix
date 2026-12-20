@@ -286,6 +286,62 @@ export function getStyles() {
       box-shadow: 0 0 0 1px rgba(255, 75, 85, 0.45);
     }
 
+    /* ============ Rhythm & Prosody Visualization (Zero-Reflow Transform Only) ============ */
+    .dlp-sub-layer.is-rhythm-clickable {
+      pointer-events: auto;
+      z-index: 20;
+    }
+
+    .dlp-sub-layer.is-rhythm-clickable .dlp-sub-text {
+      pointer-events: auto;
+      cursor: pointer;
+    }
+
+    /* Lightweight inline-block word span (no permanent will-change or ::before layer bloat) */
+    .dlp-tok.is-rhythm-word {
+      display: inline-block;
+      line-height: normal;
+      transform-origin: center 65%;
+      border-radius: 4px;
+      transition:
+        background-color 95ms ease-out,
+        opacity 95ms ease-out,
+        transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 95ms ease;
+    }
+
+    .dlp-sub-layer.is-rhythm-active .dlp-tok.is-rhythm-word.is-stress-unstressed:not(.is-hover-active):not(.is-word-hover) {
+      opacity: var(--dlp-rhythm-unstressed-opacity, 0.62);
+    }
+
+    /* Unified borderless Netflix Red highlight matching chunk hover (minus the solid underline) */
+    .dlp-sub-layer.is-rhythm-active .dlp-tok.is-rhythm-word.is-stress-primary.is-active-beat:not(.is-hover-active):not(.is-word-hover) {
+      background-color: rgba(229, 9, 20, var(--dlp-rhythm-box-alpha, 0.26));
+    }
+
+    .dlp-sub-layer.is-rhythm-active .dlp-tok.is-rhythm-word.is-stress-secondary.is-active-beat:not(.is-hover-active):not(.is-word-hover) {
+      background-color: rgba(229, 9, 20, var(--dlp-rhythm-box-alpha-secondary, 0.16));
+    }
+
+    /* Mode C micro-pulse: strictly GPU transform: scale() on the single active word — zero reflow */
+    .dlp-sub-layer.is-rhythm-active.is-rhythm-pulse:not(.is-rhythm-hover-paused) .dlp-tok.is-rhythm-word.is-stress-primary.is-active-beat:not(.is-hover-active):not(.is-word-hover) {
+      transform: scale(var(--dlp-rhythm-scale, 1.05));
+    }
+
+    .dlp-sub-layer.is-rhythm-active.is-rhythm-pulse:not(.is-rhythm-hover-paused) .dlp-tok.is-rhythm-word.is-stress-secondary.is-active-beat:not(.is-hover-active):not(.is-word-hover) {
+      transform: scale(var(--dlp-rhythm-scale-secondary, 1.0275));
+    }
+
+    /* Pause pulse cleanly and revert to exact inline box while hovering a chunk so multi-word joins have zero notch */
+    .dlp-sub-layer.is-rhythm-hover-paused .dlp-tok.is-rhythm-word.is-active-beat {
+      transform: none;
+    }
+
+    .dlp-tok.is-rhythm-word.is-hover-active {
+      display: inline;
+      transform: none;
+    }
+
     /* ============ Chunk Hover Speech-Bubble Popup (Netflix Red Theme) ============ */
     .dlp-chunk-popup {
       position: fixed;

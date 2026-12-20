@@ -28,6 +28,7 @@ export const DEFAULT_HOTKEYS = {
   toggleBookmark: { code: 'KeyB', enabled: true },
   toggleBookmarkFilter: { code: 'KeyV', enabled: true },
   toggleChunk: { code: 'KeyC', enabled: true },
+  toggleRhythm: { code: 'KeyN', enabled: true },
   togglePrimaryHide: { code: 'Semicolon', enabled: true },
   toggleSecondaryHide: { code: 'Quote', enabled: true },
   moveSubtitlesUp: { code: 'KeyO', enabled: true },
@@ -200,6 +201,17 @@ export function sanitizeChunkFilter(raw) {
   };
 }
 
+export const RHYTHM_MODES = ['always', 'repeat_pulse', 'repeat_only'];
+
+export const DEFAULT_RHYTHM = {
+  enabled: false,
+  mode: 'repeat_pulse', // 'always' | 'repeat_pulse' | 'repeat_only'
+  pulseScale: 1.05, // 1.00 .. 1.08 (step 0.01)
+  unstressedOpacity: 62, // 50 .. 100 (step 2)
+  boxOpacity: 26, // 10 .. 50 (step 1)
+  timingOffset: 0, // -0.50 .. +0.50 (step 0.05; negative = earlier, positive = later)
+};
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
   chunkEnabled: false,
@@ -210,6 +222,7 @@ export const DEFAULT_SETTINGS = {
     preset: DEFAULT_CHUNK_FILTER.preset,
     categories: { ...DEFAULT_CHUNK_FILTER.categories },
   },
+  rhythm: { ...DEFAULT_RHYTHM },
   primary: {
     hidden: false,
     language: '', // '' = auto (English preferred, else first non-forced track)
@@ -240,6 +253,7 @@ export const DEFAULT_SETTINGS = {
     toggleBookmark: { ...DEFAULT_HOTKEYS.toggleBookmark },
     toggleBookmarkFilter: { ...DEFAULT_HOTKEYS.toggleBookmarkFilter },
     toggleChunk: { ...DEFAULT_HOTKEYS.toggleChunk },
+    toggleRhythm: { ...DEFAULT_HOTKEYS.toggleRhythm },
     togglePrimaryHide: { ...DEFAULT_HOTKEYS.togglePrimaryHide },
     toggleSecondaryHide: { ...DEFAULT_HOTKEYS.toggleSecondaryHide },
     moveSubtitlesUp: { ...DEFAULT_HOTKEYS.moveSubtitlesUp },
@@ -379,6 +393,27 @@ function sanitizeChunkApi(raw) {
   };
 }
 
+export function sanitizeRhythm(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const mode = RHYTHM_MODES.includes(src.mode) ? src.mode : DEFAULT_RHYTHM.mode;
+  const pulseScale =
+    Math.round(clamp(src.pulseScale, 1.0, 1.08, DEFAULT_RHYTHM.pulseScale) * 100) / 100;
+  const unstressedOpacity = Math.round(
+    clamp(src.unstressedOpacity, 50, 100, DEFAULT_RHYTHM.unstressedOpacity)
+  );
+  const boxOpacity = Math.round(clamp(src.boxOpacity, 10, 50, DEFAULT_RHYTHM.boxOpacity));
+  const rawOffset = clamp(src.timingOffset, -0.5, 0.5, DEFAULT_RHYTHM.timingOffset);
+  const timingOffset = Math.round(rawOffset * 100) / 100 || 0;
+  return {
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_RHYTHM.enabled,
+    mode,
+    pulseScale,
+    unstressedOpacity,
+    boxOpacity,
+    timingOffset,
+  };
+}
+
 export function sanitizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const hk = src.hotkeys && typeof src.hotkeys === 'object' ? src.hotkeys : {};
@@ -394,6 +429,7 @@ export function sanitizeSettings(raw) {
     aiSync: sanitizeAiSync(src.aiSync),
     chunkApi: sanitizeChunkApi(src.chunkApi),
     chunkFilter: sanitizeChunkFilter(src.chunkFilter),
+    rhythm: sanitizeRhythm(src.rhythm),
     primary: sanitizeTrackSettings(src.primary, DEFAULT_SETTINGS.primary),
     secondary: sanitizeTrackSettings(src.secondary, DEFAULT_SETTINGS.secondary),
     showSecondaryInList:
@@ -539,6 +575,19 @@ export class SettingsStore {
       [slot]: {
         ...this._state[slot],
         ...patch,
+      },
+    });
+    this._notify();
+    await this._persist();
+    return this._state;
+  }
+
+  async updateRhythm(patch) {
+    this._state = sanitizeSettings({
+      ...this._state,
+      rhythm: {
+        ...this._state.rhythm,
+        ...(patch && typeof patch === 'object' ? patch : {}),
       },
     });
     this._notify();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HotkeyManager } from '../src/content/hotkeys.js';
+import { HotkeyManager, NON_REPEATABLE_ACTIONS, REPEAT_THROTTLE_MS } from '../src/content/hotkeys.js';
 import {
   DEFAULT_HOTKEYS,
   DEFAULT_SETTINGS,
@@ -64,13 +64,14 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   });
   mgr.attach(target);
 
-  // Match all 15 default hotkeys (3 seek + 2 bookmark + 1 AI chunk + 2 hide toggle + 2 vertical pos + 5 sync) regardless of IME key value
+  // Match all 16 default hotkeys (3 seek + 2 bookmark + 1 AI chunk + 1 rhythm + 2 hide toggle + 2 vertical pos + 5 sync) regardless of IME key value
   const eComma = makeKeyEvent('Comma', { key: 'Process' });
   const eSlash = makeKeyEvent('Slash', { key: '/' });
   const ePeriod = makeKeyEvent('Period', { key: '.' });
   const eBookmark = makeKeyEvent('KeyB', { key: 'ㅠ' });
   const eBookmarkFilter = makeKeyEvent('KeyV', { key: 'ㅍ' });
   const eChunk = makeKeyEvent('KeyC', { key: 'ㅊ' });
+  const eRhythm = makeKeyEvent('KeyN', { key: 'ㅜ' });
   const eSemi = makeKeyEvent('Semicolon', { key: ';' });
   const eQuote = makeKeyEvent('Quote', { key: "'" });
   const eUp = makeKeyEvent('KeyO', { key: 'ㅐ' });
@@ -80,7 +81,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   const eMinus = makeKeyEvent('Minus', { key: '-' });
   const eEqual = makeKeyEvent('Equal', { key: '=' });
   const eReset = makeKeyEvent('Backslash', { key: '\\' });
-  for (const ev of [eComma, eSlash, ePeriod, eBookmark, eBookmarkFilter, eChunk, eSemi, eQuote, eUp, eDown, eBLeft, eBRight, eMinus, eEqual, eReset]) {
+  for (const ev of [eComma, eSlash, ePeriod, eBookmark, eBookmarkFilter, eChunk, eRhythm, eSemi, eQuote, eUp, eDown, eBLeft, eBRight, eMinus, eEqual, eReset]) {
     target.dispatch(ev);
     assert.equal(ev.prevented, true);
     assert.equal(ev.stopped, true);
@@ -93,6 +94,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
     'toggleBookmark',
     'toggleBookmarkFilter',
     'toggleChunk',
+    'toggleRhythm',
     'togglePrimaryHide',
     'toggleSecondaryHide',
     'moveSubtitlesUp',
@@ -111,7 +113,7 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
     assert.equal(ev.prevented, false, `Must not preventDefault on ${netflixKey}`);
     assert.equal(ev.stopped, false, `Must not stopImmediatePropagation on ${netflixKey}`);
   }
-  assert.equal(actions.length, 15);
+  assert.equal(actions.length, 16);
 
   // Ignore Shadow DOM <input> inside composedPath
   const shadowInputEvent = makeKeyEvent('Comma', {
@@ -120,14 +122,49 @@ test('HotkeyManager intercepts ONLY the enabled hotkeys by event.code and never 
   });
   target.dispatch(shadowInputEvent);
   assert.equal(shadowInputEvent.prevented, false);
-  assert.equal(actions.length, 15);
+  assert.equal(actions.length, 16);
 
   // Ignore while recording mode is active
   mgr.setRecording(true);
   const recEvent = makeKeyEvent('BracketLeft');
   target.dispatch(recEvent);
   assert.equal(recEvent.prevented, false);
-  assert.equal(actions.length, 15);
+  assert.equal(actions.length, 16);
+});
+
+test('HotkeyManager blocks OS auto-repeat on toggle actions and throttles repeatable seek/nudge actions', () => {
+  let now = 1000;
+  const actions = [];
+  const target = createFakeTarget();
+  const mgr = new HotkeyManager({
+    getHotkeys: () => DEFAULT_HOTKEYS,
+    isActive: () => true,
+    onAction: (action) => actions.push(action),
+    now: () => now,
+  });
+  mgr.attach(target);
+
+  assert.equal(NON_REPEATABLE_ACTIONS.has('toggleRhythm'), true);
+  assert.equal(NON_REPEATABLE_ACTIONS.has('toggleChunk'), true);
+
+  // First press of toggleRhythm succeeds; OS key-repeat is swallowed (preventDefault=true, onAction NOT fired)
+  target.dispatch(makeKeyEvent('KeyN', { repeat: false }));
+  const repeatedToggle = makeKeyEvent('KeyN', { repeat: true });
+  target.dispatch(repeatedToggle);
+  assert.equal(repeatedToggle.prevented, true);
+  assert.deepEqual(actions, ['toggleRhythm']);
+
+  // Repeatable seek (Comma) fires on initial press, throttles within REPEAT_THROTTLE_MS, fires again after threshold
+  target.dispatch(makeKeyEvent('Comma', { repeat: false }));
+  now += REPEAT_THROTTLE_MS - 50;
+  const throttled = makeKeyEvent('Comma', { repeat: true });
+  target.dispatch(throttled);
+  assert.equal(throttled.prevented, true);
+  assert.deepEqual(actions, ['toggleRhythm', 'previous']);
+
+  now += 60;
+  target.dispatch(makeKeyEvent('Comma', { repeat: true }));
+  assert.deepEqual(actions, ['toggleRhythm', 'previous', 'previous']);
 });
 
 test('Settings sanitization clamps ranges, normalizes HEX, and formats key codes', () => {

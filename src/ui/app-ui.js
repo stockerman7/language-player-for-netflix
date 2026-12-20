@@ -92,7 +92,7 @@ export function createAppUI({
   const onLayoutChange = () => {
     host.ensureAttached();
     trigger.updateTriggerPosition({ force: true });
-    overlay.updateSettings(settings.get());
+    overlay.updateSettings(settings.get(), { forceLayout: true });
   };
   window.addEventListener('resize', onLayoutChange, { passive: true });
   document.addEventListener('fullscreenchange', onLayoutChange);
@@ -123,8 +123,9 @@ export function createAppUI({
       overlay.updateSettings(payload.settings);
     },
 
-    renderTime({ primaryCue, secondaryCue }) {
-      overlay.updateCues({ primaryCue, secondaryCue });
+    renderTime({ currentTime, primaryCue, secondaryCue, primaryIsEnglish, isRepeatReplay }) {
+      overlay.updateCues({ primaryCue, secondaryCue, primaryIsEnglish });
+      overlay.updateRhythmTime(currentTime, { isRepeatReplay });
     },
 
     refreshChunks(options = {}) {

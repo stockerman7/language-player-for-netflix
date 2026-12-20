@@ -2,6 +2,18 @@
 
 import { HOTKEY_ACTIONS } from '../storage/settings.js';
 
+export const NON_REPEATABLE_ACTIONS = new Set([
+  'toggleBookmark',
+  'toggleBookmarkFilter',
+  'toggleChunk',
+  'toggleRhythm',
+  'togglePrimaryHide',
+  'toggleSecondaryHide',
+  'syncReset',
+]);
+
+export const REPEAT_THROTTLE_MS = 220;
+
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 function isEditableElement(el) {
@@ -28,17 +40,21 @@ export function isEditableEvent(event) {
 export class HotkeyManager {
   /**
    * @param {object} options
-   * @param {() => object} options.getHotkeys Returns { previous, repeat, next }
+   * @param {() => object} options.getHotkeys Returns { previous, repeat, next, ... }
    * @param {() => boolean} options.isActive Returns whether playback hotkey handling should run
-   * @param {(action: 'previous'|'repeat'|'next') => void} options.onAction
+   * @param {(action: string) => void} options.onAction
+   * @param {() => number} [options.now] Optional clock injection for deterministic testing
    */
-  constructor({ getHotkeys, isActive, onAction }) {
+  constructor({ getHotkeys, isActive, onAction, now }) {
     this._getHotkeys = getHotkeys;
     this._isActive = isActive;
     this._onAction = onAction;
+    this._now = typeof now === 'function' ? now : () => Date.now();
     this._recording = false;
     this._boundHandler = this._handleKeyDown.bind(this);
     this._attached = false;
+    this._lastActionCode = '';
+    this._lastActionAt = 0;
   }
 
   attach(target = window) {
@@ -89,6 +105,19 @@ export class HotkeyManager {
 
     event.preventDefault();
     event.stopImmediatePropagation();
+
+    const nowMs = this._now();
+    if (event.repeat) {
+      if (NON_REPEATABLE_ACTIONS.has(matchedAction)) {
+        return;
+      }
+      if (this._lastActionCode === code && nowMs - this._lastActionAt < REPEAT_THROTTLE_MS) {
+        return;
+      }
+    }
+
+    this._lastActionCode = code;
+    this._lastActionAt = nowMs;
     this._onAction(matchedAction);
   }
 }

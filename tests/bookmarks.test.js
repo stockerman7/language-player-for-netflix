@@ -140,10 +140,12 @@ test('bookmark clip tracker prevents premature pause on cold reverse seek and ha
     'wait'
   );
 
-  // Timeline landing jump inside [start - 2.5, stopAt + 0.5] must NOT cancel
+  // Timeline landing jump inside [start - 5.0, stopAt + 0.5] (including GOP keyframe snap) must NOT cancel
   assert.equal(shouldCancelBookmarkClipOnSeek(tracker, { owner: 'timeline', targetTime: 300.0 }), false);
+  assert.equal(shouldCancelBookmarkClipOnSeek(tracker, { owner: 'timeline', targetTime: 295.5 }), false);
   // Real user seek or out-of-clip timeline jump MUST cancel
   assert.equal(shouldCancelBookmarkClipOnSeek(tracker, { owner: 'user', targetTime: 300.0 }), true);
+  assert.equal(shouldCancelBookmarkClipOnSeek(tracker, { owner: 'timeline', targetTime: 294.0 }), true);
   assert.equal(shouldCancelBookmarkClipOnSeek(tracker, { owner: 'timeline', targetTime: 900.0 }), true);
 
   // Landed at 300.0s while still paused -> retry resume once
@@ -237,4 +239,23 @@ test('resolveBookmarkSeekTarget replays just-finished clip on 1st previous/repea
     direction: 'next',
   });
   assert.equal(nextAfterUpper.id, 'c3');
+});
+
+test('createBookmarkClipTracker supports options object (isSubtitleReplay + stopTailSec) and 5.0s GOP timeline tolerance', () => {
+  const replay = createBookmarkClipTracker(
+    { id: 'cue-42', start: 120.0, end: 122.475 },
+    7,
+    5000,
+    { stopTailSec: 0, isSubtitleReplay: true }
+  );
+  assert.equal(replay.isSubtitleReplay, true);
+  assert.equal(replay.stopAt, 122.475);
+  assert.equal(replay.clipId, 'cue-42');
+
+  // Within 5.0s keyframe snap before start -> do not cancel
+  assert.equal(shouldCancelBookmarkClipOnSeek(replay, { owner: 'timeline', targetTime: 115.2 }), false);
+  // Beyond 5.0s before start -> cancel
+  assert.equal(shouldCancelBookmarkClipOnSeek(replay, { owner: 'timeline', targetTime: 114.5 }), true);
+  // Real user seek always cancels
+  assert.equal(shouldCancelBookmarkClipOnSeek(replay, { owner: 'user', targetTime: 120.0 }), true);
 });

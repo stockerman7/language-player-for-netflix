@@ -3,8 +3,9 @@
 // extended hover auto-pause zone, Opt+Hover word promotion, Shift+Hover chunk removal,
 // and primary subtitle left-click 1-shot replay.
 
-import { SHADOW_MAP, WEIGHT_MAP } from '../storage/settings.js';
+import { DEFAULT_RHYTHM, SHADOW_MAP, WEIGHT_MAP } from '../storage/settings.js';
 import { mapChunksToTokens } from '../core/chunk-engine.js';
+import { estimateWordTimings, findActiveWordBeatIndex } from '../core/prosody.js';
 import { t } from '../core/i18n.js';
 
 const MIN_SUBTITLE_GAP_PX = 10;
@@ -77,6 +78,19 @@ export class SubtitleOverlay {
     this._settings = null;
     this._activeCues = { primary: null, secondary: null };
     this._renderedPrimaryChunks = [];
+    this._renderedTokens = [];
+    this._renderedTokenEls = [];
+    this._renderedPrimarySignature = '';
+
+    // Rhythm & prosody state (primary layer)
+    this._primaryIsEnglish = true;
+    this._isRepeatReplay = false;
+    this._lastPlaybackTime = 0;
+    this._rhythmTimings = [];
+    this._activeBeatTimingIdx = -1;
+    this._activeBeatEl = null;
+    this._rhythmVarsSig = '';
+    this._nonRhythmSettingsSig = '';
 
     // Chunk hover / modifier state
     this._pointerInZone = false;
@@ -115,11 +129,98 @@ export class SubtitleOverlay {
   _isChunkInteractive() {
     return Boolean(
       this._settings &&
+        this._settings.enabled !== false &&
         this._settings.chunkEnabled &&
         !this._dragSlot &&
         !this._settings.primary?.hidden &&
         this._activeCues.primary
     );
+  }
+
+  _getRhythmSettings() {
+    return this._settings?.rhythm || DEFAULT_RHYTHM;
+  }
+
+  _isRhythmEnabled() {
+    return Boolean(
+      this._settings &&
+        this._settings.enabled !== false &&
+        this._getRhythmSettings().enabled &&
+        !this._dragSlot &&
+        this._settings.primary?.language !== 'none' &&
+        !this._settings.primary?.hidden &&
+        this._primaryIsEnglish
+    );
+  }
+
+  _isRhythmVisualActive() {
+    if (!this._isRhythmEnabled()) return false;
+    const mode = this._getRhythmSettings().mode;
+    return mode !== 'repeat_only' || this._isRepeatReplay;
+  }
+
+  _isRhythmPulseActive() {
+    if (!this._isRhythmVisualActive()) return false;
+    const mode = this._getRhythmSettings().mode;
+    return mode === 'always' || this._isRepeatReplay;
+  }
+
+  _syncRhythmHoverPauseClass() {
+    const layer = this._layers?.primary;
+    if (!layer) return;
+    layer.el.classList.toggle(
+      'is-rhythm-hover-paused',
+      Boolean(this._pointerInZone || this._hoverZonePaused)
+    );
+  }
+
+  _clearActiveBeat() {
+    if (this._activeBeatEl) {
+      this._activeBeatEl.classList.remove('is-active-beat');
+      this._activeBeatEl = null;
+    }
+    this._activeBeatTimingIdx = -1;
+  }
+
+  _applyRhythmCssVars(layer) {
+    const r = this._getRhythmSettings();
+    const scale = Number(r.pulseScale ?? DEFAULT_RHYTHM.pulseScale);
+    const unstressedPct = Number(r.unstressedOpacity ?? 62);
+    const boxPct = Number(r.boxOpacity ?? 26);
+    const sig = `${scale}|${unstressedPct}|${boxPct}`;
+    if (sig === this._rhythmVarsSig) return;
+    this._rhythmVarsSig = sig;
+
+    const scaleSecondary = 1 + (scale - 1) * 0.55;
+    const unstressedOpacity = Math.max(0.5, Math.min(1, unstressedPct / 100));
+    const boxAlpha = Math.max(0.1, Math.min(0.5, boxPct / 100));
+    const boxAlphaSecondary = Math.max(0.08, boxAlpha * 0.62);
+
+    layer.el.style.setProperty('--dlp-rhythm-scale', scale.toFixed(3));
+    layer.el.style.setProperty('--dlp-rhythm-scale-secondary', scaleSecondary.toFixed(4));
+    layer.el.style.setProperty('--dlp-rhythm-unstressed-opacity', unstressedOpacity.toFixed(2));
+    layer.el.style.setProperty('--dlp-rhythm-box-alpha', boxAlpha.toFixed(2));
+    layer.el.style.setProperty('--dlp-rhythm-box-alpha-secondary', boxAlphaSecondary.toFixed(2));
+  }
+
+  _syncRhythmLayerState() {
+    const layer = this._layers?.primary;
+    if (!layer || !this._settings) return;
+    const visualActive = this._isRhythmVisualActive();
+    const pulseActive = this._isRhythmPulseActive();
+    const chunkInteractive = this._isChunkInteractive();
+
+    layer.el.classList.toggle('is-rhythm-active', visualActive);
+    layer.el.classList.toggle('is-rhythm-pulse', pulseActive);
+    layer.el.classList.toggle(
+      'is-rhythm-clickable',
+      !chunkInteractive && visualActive && Boolean(this._activeCues.primary) && !this._dragSlot
+    );
+    this._applyRhythmCssVars(layer);
+    this._syncRhythmHoverPauseClass();
+    if (!visualActive) {
+      this._clearActiveBeat();
+    }
   }
 
   _createLayer(slot, label) {
@@ -204,12 +305,14 @@ export class SubtitleOverlay {
     pLayer.el.addEventListener('pointerenter', () => {
       if (!this._isChunkInteractive()) return;
       this._pointerInZone = true;
+      this._syncRhythmHoverPauseClass();
       this._cancelDismissTimer();
       this._scheduleHoverZonePause();
     });
 
     pLayer.el.addEventListener('pointerleave', () => {
       this._pointerInZone = false;
+      this._syncRhythmHoverPauseClass();
       this._hoveredWordEl = null;
       this._cancelHoverPauseTimer();
       this._cancelDwellTimer();
@@ -351,6 +454,7 @@ export class SubtitleOverlay {
       this._hoverPauseTimer = null;
       if (!this._pointerInZone || !this._isChunkInteractive()) return;
       this._hoverZonePaused = true;
+      this._syncRhythmHoverPauseClass();
       if (this._onHoverPause) this._onHoverPause();
     }, HOVER_ZONE_PAUSE_MS);
   }
@@ -425,6 +529,7 @@ export class SubtitleOverlay {
 
     const wasPaused = this._hoverZonePaused;
     this._hoverZonePaused = false;
+    this._syncRhythmHoverPauseClass();
     if (resume && wasPaused && this._onHoverResume) {
       this._onHoverResume();
     }
@@ -664,6 +769,7 @@ export class SubtitleOverlay {
     }
 
     this._pendingChunkRefresh = false;
+    this._renderedPrimarySignature = '';
     this._renderSlot('primary');
     this._resolveVerticalOverlap();
 
@@ -692,7 +798,42 @@ export class SubtitleOverlay {
     return this._dragSlot;
   }
 
-  updateSettings(settings) {
+  _computeNonRhythmSettingsSig(settings) {
+    if (!settings) return '';
+    const p = settings.primary || {};
+    const sec = settings.secondary || {};
+    const cf = settings.chunkFilter?.categories || {};
+    const rEnabled = Boolean(settings.rhythm?.enabled);
+    return [
+      settings.enabled !== false ? 1 : 0,
+      settings.chunkEnabled ? 1 : 0,
+      rEnabled ? 1 : 0,
+      p.hidden ? 1 : 0,
+      p.language || '',
+      p.verticalPos,
+      p.scale,
+      p.color,
+      p.weightLevel,
+      p.shadowLevel,
+      p.bgOpacity,
+      p.lineWrap,
+      sec.hidden ? 1 : 0,
+      sec.language || '',
+      sec.verticalPos,
+      sec.scale,
+      sec.color,
+      sec.weightLevel,
+      sec.shadowLevel,
+      sec.bgOpacity,
+      sec.lineWrap,
+      cf.idiom_phrasal ? 1 : 0,
+      cf.spoken_expr ? 1 : 0,
+      cf.cultural_icon ? 1 : 0,
+      cf.advanced_vocab ? 1 : 0,
+    ].join('|');
+  }
+
+  updateSettings(settings, { forceLayout = false } = {}) {
     const prevChunkEnabled = Boolean(this._settings?.chunkEnabled);
     const prevPrimaryHidden = Boolean(this._settings?.primary?.hidden);
     this._settings = settings;
@@ -703,15 +844,36 @@ export class SubtitleOverlay {
       this._hoveredWordEl = null;
       this.dismissHover({ resume: true });
     }
+    const nextSig = this._computeNonRhythmSettingsSig(settings);
+    if (!forceLayout && this._nonRhythmSettingsSig && nextSig === this._nonRhythmSettingsSig) {
+      // Fast path: only rhythm slider/mode changed — zero DOM rebuild, zero secondary render, zero getBoundingClientRect
+      this._syncRhythmLayerState();
+      this._updateActiveBeatAtTime(this._lastPlaybackTime);
+      return;
+    }
+    this._nonRhythmSettingsSig = nextSig;
     this._renderSlot('primary');
     this._renderSlot('secondary');
     this._resolveVerticalOverlap();
   }
 
-  updateCues({ primaryCue, secondaryCue }) {
+  updateCues({ primaryCue, secondaryCue, primaryIsEnglish }) {
+    const prevPrimary = this._activeCues.primary;
+    const prevEnglish = this._primaryIsEnglish;
+    if (typeof primaryIsEnglish === 'boolean') {
+      this._primaryIsEnglish = primaryIsEnglish;
+    }
+
     const pChanged =
-      (this._activeCues.primary?.id || null) !== (primaryCue?.id || null) ||
-      (this._activeCues.primary?.text || '') !== (primaryCue?.text || '');
+      (prevPrimary?.id || null) !== (primaryCue?.id || null) ||
+      (prevPrimary?.text || '') !== (primaryCue?.text || '') ||
+      prevEnglish !== this._primaryIsEnglish;
+    const pTimingChanged =
+      !pChanged &&
+      Boolean(prevPrimary) &&
+      Boolean(primaryCue) &&
+      (Math.abs(Number(prevPrimary.start) - Number(primaryCue.start)) > 0.005 ||
+        Math.abs(Number(prevPrimary.end) - Number(primaryCue.end)) > 0.005);
     const sChanged =
       (this._activeCues.secondary?.id || null) !== (secondaryCue?.id || null) ||
       (this._activeCues.secondary?.text || '') !== (secondaryCue?.text || '');
@@ -725,14 +887,62 @@ export class SubtitleOverlay {
       this._activeChunkIdx = -1;
       this._activeWordMode = false;
       this._activeWordInsideChunkIdx = -1;
-      this._cancelDwellTimer();
-    this._lookupSeq += 1;
+      this._lookupSeq += 1;
       this._pendingChunkRefresh = false;
       if (this._popup) this._popup.hide();
       this._renderSlot('primary');
+    } else if (pTimingChanged && this._isRhythmEnabled() && this._renderedTokens.length > 0) {
+      this._rhythmTimings = estimateWordTimings(primaryCue, this._renderedTokens, {
+        useChunkPromotion: Boolean(this._settings?.chunkEnabled),
+      });
+      this._clearActiveBeat();
+      this._updateActiveBeatAtTime(this._lastPlaybackTime);
     }
     if (sChanged) this._renderSlot('secondary');
     if (pChanged || sChanged) this._resolveVerticalOverlap();
+  }
+
+  _updateActiveBeatAtTime(currentTime) {
+    if (!this._isRhythmVisualActive() || this._rhythmTimings.length === 0) {
+      this._clearActiveBeat();
+      return;
+    }
+    // Negative timingOffset shifts beats earlier (matching subtitle sync conventions),
+    // which is equivalent to evaluating word timestamps at (currentTime - offset).
+    const offset = Number(this._getRhythmSettings().timingOffset) || 0;
+    const nextIdx = findActiveWordBeatIndex(
+      this._rhythmTimings,
+      currentTime - offset,
+      this._activeBeatTimingIdx
+    );
+    if (nextIdx === this._activeBeatTimingIdx) {
+      return;
+    }
+    if (this._activeBeatEl) {
+      this._activeBeatEl.classList.remove('is-active-beat');
+      this._activeBeatEl = null;
+    }
+    this._activeBeatTimingIdx = nextIdx;
+    if (nextIdx >= 0) {
+      const entry = this._rhythmTimings[nextIdx];
+      if (entry && entry.stress !== 'unstressed') {
+        const el = this._renderedTokenEls[entry.tokenIndex] || null;
+        if (el) {
+          el.classList.add('is-active-beat');
+          this._activeBeatEl = el;
+        }
+      }
+    }
+  }
+
+  updateRhythmTime(currentTime, { isRepeatReplay = false } = {}) {
+    this._lastPlaybackTime = Number(currentTime) || 0;
+    const nextRepeat = Boolean(isRepeatReplay);
+    if (nextRepeat !== this._isRepeatReplay) {
+      this._isRepeatReplay = nextRepeat;
+      this._syncRhythmLayerState();
+    }
+    this._updateActiveBeatAtTime(this._lastPlaybackTime);
   }
 
   _resolveVerticalOverlap() {
@@ -799,9 +1009,20 @@ export class SubtitleOverlay {
 
     if (cfg.hidden && !isDraggable) {
       layer.el.classList.add('is-hidden');
-      layer.el.classList.remove('is-chunk-interactive', 'is-replay-clickable');
+      layer.el.classList.remove(
+        'is-chunk-interactive',
+        'is-replay-clickable',
+        'is-rhythm-clickable',
+        'is-rhythm-active',
+        'is-rhythm-pulse'
+      );
       if (slot === 'primary') {
+        this._renderedPrimarySignature = '';
         this._renderedPrimaryChunks = [];
+        this._renderedTokens = [];
+        this._renderedTokenEls = [];
+        this._rhythmTimings = [];
+        this._clearActiveBeat();
         if (
           this._pointerInZone ||
           this._hoverZonePaused ||
@@ -825,8 +1046,21 @@ export class SubtitleOverlay {
 
     if (!displayText) {
       layer.el.classList.add('is-hidden');
-      layer.el.classList.remove('is-chunk-interactive', 'is-replay-clickable');
-      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      layer.el.classList.remove(
+        'is-chunk-interactive',
+        'is-replay-clickable',
+        'is-rhythm-clickable',
+        'is-rhythm-active',
+        'is-rhythm-pulse'
+      );
+      if (slot === 'primary') {
+        this._renderedPrimarySignature = '';
+        this._renderedPrimaryChunks = [];
+        this._renderedTokens = [];
+        this._renderedTokenEls = [];
+        this._rhythmTimings = [];
+        this._clearActiveBeat();
+      }
       return;
     }
 
@@ -840,53 +1074,102 @@ export class SubtitleOverlay {
       Boolean(this._settings.chunkEnabled) &&
       !isDraggable &&
       Boolean(cue);
+    const enableRhythmMarkup =
+      slot === 'primary' &&
+      this._isRhythmEnabled() &&
+      !isDraggable &&
+      Boolean(cue);
+    const useTokenized = enableChunkMarkup || enableRhythmMarkup;
 
     const enableReplayClick = slot === 'primary' && !isDraggable && Boolean(cue);
     layer.el.classList.toggle('is-chunk-interactive', enableChunkMarkup);
     layer.el.classList.toggle('is-replay-clickable', enableReplayClick);
+    if (slot === 'primary') {
+      this._syncRhythmLayerState();
+    }
 
-    if (enableChunkMarkup) {
+    if (useTokenized) {
       const chunks =
-        typeof this._getCueChunks === 'function' ? this._getCueChunks(cue.id) || [] : [];
-      this._renderedPrimaryChunks = chunks;
-      const tokens = mapChunksToTokens(formatted, chunks);
-      layer.textEl.textContent = '';
-      const frag = document.createDocumentFragment();
-      for (let ti = 0; ti < tokens.length; ti++) {
-        const tok = tokens[ti];
-        if (tok.isWord || tok.isChunkMember) {
-          const span = document.createElement('span');
-          const classes = ['dlp-tok'];
-          if (tok.isChunkMember) {
-            classes.push('is-chunk-member');
-            if (tok.chunkIndex >= 0) {
-              const prev = ti > 0 ? tokens[ti - 1] : null;
-              const next = ti + 1 < tokens.length ? tokens[ti + 1] : null;
-              if (prev && prev.isChunkMember && prev.chunkIndex === tok.chunkIndex && !prev.text.includes('\n')) {
-                classes.push('is-chunk-join-left');
-              }
-              if (next && next.isChunkMember && next.chunkIndex === tok.chunkIndex && !next.text.includes('\n')) {
-                classes.push('is-chunk-join-right');
+        enableChunkMarkup && typeof this._getCueChunks === 'function'
+          ? this._getCueChunks(cue.id) || []
+          : [];
+      const chunkKey = chunks.map((c) => `${c.surface}:${c.baseForm || ''}`).join('\x1f');
+      const cueStartKey = Number.isFinite(cue?.start) ? Number(cue.start).toFixed(3) : '';
+      const cueEndKey = Number.isFinite(cue?.end) ? Number(cue.end).toFixed(3) : '';
+      const sig = `${cue.id || ''}|${formatted}|${enableChunkMarkup ? 1 : 0}|${enableRhythmMarkup ? 1 : 0}|${chunkKey}|${enableRhythmMarkup ? `${cueStartKey}:${cueEndKey}` : ''}`;
+
+      if (sig !== this._renderedPrimarySignature) {
+        this._renderedPrimarySignature = sig;
+        this._clearActiveBeat();
+        this._renderedPrimaryChunks = chunks;
+
+        const tokens = mapChunksToTokens(formatted, chunks);
+        const timings = enableRhythmMarkup
+          ? estimateWordTimings(cue, tokens, { useChunkPromotion: enableChunkMarkup })
+          : [];
+        const stressByTokenIdx = new Map();
+        for (const item of timings) {
+          stressByTokenIdx.set(item.tokenIndex, item.stress);
+        }
+
+        this._renderedTokens = tokens;
+        this._renderedTokenEls = new Array(tokens.length).fill(null);
+        this._rhythmTimings = timings;
+
+        layer.textEl.textContent = '';
+        const frag = document.createDocumentFragment();
+        for (let ti = 0; ti < tokens.length; ti++) {
+          const tok = tokens[ti];
+          if (tok.isWord || tok.isChunkMember) {
+            const span = document.createElement('span');
+            const classes = ['dlp-tok'];
+            if (tok.isChunkMember) {
+              classes.push('is-chunk-member');
+              if (tok.chunkIndex >= 0) {
+                const prev = ti > 0 ? tokens[ti - 1] : null;
+                const next = ti + 1 < tokens.length ? tokens[ti + 1] : null;
+                if (prev && prev.isChunkMember && prev.chunkIndex === tok.chunkIndex && !prev.text.includes('\n')) {
+                  classes.push('is-chunk-join-left');
+                }
+                if (next && next.isChunkMember && next.chunkIndex === tok.chunkIndex && !next.text.includes('\n')) {
+                  classes.push('is-chunk-join-right');
+                }
               }
             }
+            if (enableRhythmMarkup && tok.isWord) {
+              classes.push('is-rhythm-word');
+              const stress = stressByTokenIdx.get(ti) || 'secondary';
+              classes.push(`is-stress-${stress}`);
+            }
+            span.className = classes.join(' ');
+            span.textContent = tok.text;
+            if (tok.isWord) {
+              span.dataset.word = tok.text;
+              span.dataset.wordIdx = String(tok.wordIdx);
+            }
+            if (tok.isChunkMember && tok.chunkIndex >= 0) {
+              span.dataset.chunkIdx = String(tok.chunkIndex);
+            }
+            this._renderedTokenEls[ti] = span;
+            frag.appendChild(span);
+          } else {
+            frag.appendChild(document.createTextNode(tok.text));
           }
-          span.className = classes.join(' ');
-          span.textContent = tok.text;
-          if (tok.isWord) {
-            span.dataset.word = tok.text;
-            span.dataset.wordIdx = String(tok.wordIdx);
-          }
-          if (tok.isChunkMember && tok.chunkIndex >= 0) {
-            span.dataset.chunkIdx = String(tok.chunkIndex);
-          }
-          frag.appendChild(span);
-        } else {
-          frag.appendChild(document.createTextNode(tok.text));
+        }
+        layer.textEl.appendChild(frag);
+        if (enableRhythmMarkup) {
+          this._updateActiveBeatAtTime(this._lastPlaybackTime);
         }
       }
-      layer.textEl.appendChild(frag);
     } else {
-      if (slot === 'primary') this._renderedPrimaryChunks = [];
+      if (slot === 'primary') {
+        this._renderedPrimarySignature = '';
+        this._renderedPrimaryChunks = [];
+        this._renderedTokens = [];
+        this._renderedTokenEls = [];
+        this._rhythmTimings = [];
+        this._clearActiveBeat();
+      }
       layer.textEl.textContent = formatted;
     }
 
