@@ -307,10 +307,10 @@ export function getStyles() {
       transform-origin: center 65%;
       border-radius: 4px;
       transition:
-        background-color 95ms ease-out,
-        opacity 95ms ease-out,
-        transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
-        color 95ms ease;
+        background-color var(--dlp-rhythm-transition-ms, 95ms) ease-out,
+        opacity var(--dlp-rhythm-transition-ms, 95ms) ease-out,
+        transform var(--dlp-rhythm-transition-ms, 95ms) cubic-bezier(0.22, 1, 0.36, 1),
+        color var(--dlp-rhythm-transition-ms, 95ms) ease;
     }
 
     .dlp-sub-layer.is-rhythm-active .dlp-tok.is-rhythm-word.is-stress-unstressed:not(.is-hover-active):not(.is-word-hover) {

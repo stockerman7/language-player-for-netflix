@@ -839,13 +839,17 @@ export function promoteWordLookupToCueChunks({
   clickedWord = '',
   clickedWordIdx = -1,
   lookupResult,
+  chunkFilter = null,
 }) {
   const safeChunks = Array.isArray(existingChunks) ? existingChunks.slice() : [];
   if (!lookupResult || !lookupResult.baseForm || !lookupResult.meaningEn) {
     return { promoted: false, isInsideChunk: false, chunks: safeChunks, chunk: null };
   }
 
-  const tokens = mapChunksToTokens(cueText, safeChunks);
+  // Only currently VISIBLE chunks should block overlaps; AI/fallback chunks hidden by the
+  // active display filter (e.g. advanced_vocab OFF in Immersion preset) must still be promotable.
+  const visibleChunks = chunkFilter ? filterChunksBySettings(safeChunks, chunkFilter) : safeChunks;
+  const tokens = mapChunksToTokens(cueText, visibleChunks);
   const wordTokens = tokens.filter((t) => t.isWord);
 
   let targetWordPos = clickedWordIdx;
@@ -949,6 +953,49 @@ export function promoteWordLookupToCueChunks({
       lookupResult.baseForm;
   }
 
+  const normSurface = String(surface || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  const existingIdx = safeChunks.findIndex(
+    (c) =>
+      c &&
+      String(c.surface || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ') === normSurface
+  );
+  if (existingIdx >= 0) {
+    const existing = safeChunks[existingIdx];
+    if (existing.source === 'user') {
+      return {
+        promoted: false,
+        isInsideChunk: false,
+        chunks: safeChunks,
+        chunk: null,
+      };
+    }
+    // Upgrade a hidden (filtered-out) AI/fallback chunk in-place to source: 'user'
+    // so it bypasses category filters and immediately shows a dotted underline.
+    const upgraded = {
+      ...existing,
+      surface,
+      baseForm: String(lookupResult.baseForm).trim() || existing.baseForm || surface,
+      meaningEn: String(lookupResult.meaningEn).trim() || existing.meaningEn || '',
+      subChunks: Array.isArray(existing.subChunks) ? existing.subChunks : [],
+      category: normalizeChunkCategory(lookupResult.category || existing.category),
+      source: 'user',
+    };
+    const nextChunks = safeChunks.slice();
+    nextChunks[existingIdx] = upgraded;
+    return {
+      promoted: true,
+      isInsideChunk: false,
+      chunks: nextChunks,
+      chunk: upgraded,
+    };
+  }
+
   const newChunk = {
     surface,
     baseForm: String(lookupResult.baseForm).trim(),
@@ -958,12 +1005,7 @@ export function promoteWordLookupToCueChunks({
     source: 'user',
   };
 
-  const nextChunks = safeChunks.filter(
-    (c) =>
-      c &&
-      String(c.surface || '').toLowerCase() !== newChunk.surface.toLowerCase()
-  );
-  nextChunks.push(newChunk);
+  const nextChunks = [...safeChunks, newChunk];
 
   return {
     promoted: true,

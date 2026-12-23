@@ -123,9 +123,17 @@ export function createAppUI({
       overlay.updateSettings(payload.settings);
     },
 
-    renderTime({ currentTime, primaryCue, secondaryCue, primaryIsEnglish, isRepeatReplay, isReplayActive }) {
+    renderTime({
+      currentTime,
+      primaryCue,
+      secondaryCue,
+      primaryIsEnglish,
+      isRepeatReplay,
+      isReplayActive,
+      playbackRate = 1,
+    }) {
       overlay.updateCues({ primaryCue, secondaryCue, primaryIsEnglish });
-      overlay.updateRhythmTime(currentTime, { isRepeatReplay, isReplayActive });
+      overlay.updateRhythmTime(currentTime, { isRepeatReplay, isReplayActive, playbackRate });
     },
 
     refreshChunks(options = {}) {
@@ -138,6 +146,10 @@ export function createAppUI({
 
     dismissChunkHover(options = {}) {
       overlay.dismissHover(options);
+    },
+
+    handleExternalModifierKey(payload) {
+      overlay.handleExternalModifierKey(payload);
     },
 
     showChunkCachePrompt(options = {}) {

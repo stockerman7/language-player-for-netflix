@@ -168,6 +168,9 @@ export class ChunkHoverPopup {
 
   showLoading(word, anchorRect) {
     const cleanWord = String(word || '').trim();
+    this._head.style.display = '';
+    this._rowsEl.style.borderTop = '';
+    this._rowsEl.style.paddingTop = '';
     this._termEl.textContent = cleanWord;
     this._meaningEl.textContent = t('popupLoadingMeaning', undefined, 'Looking up meaning...');
     this._meaningEl.classList.add('is-muted', 'is-loading');
@@ -175,14 +178,29 @@ export class ChunkHoverPopup {
     this._openAt(anchorRect);
   }
 
-  showError(word, message, anchorRect) {
-    this._termEl.textContent = String(word || '').trim();
-    this._meaningEl.textContent = message || t('popupMeaningFail', undefined, 'Failed to load meaning.');
-    this._meaningEl.classList.remove('is-loading');
-    this._meaningEl.classList.add('is-muted');
-    this._rowsEl.textContent = '';
-    this._rowsEl.style.display = 'none';
+  /**
+   * Compact single-row Google lookup fallback (matches Disney+ v1.3.5 / LingFlower):
+   * hides the definition header so no localized error text or stray divider appears,
+   * while keeping instant English "means" and Google Image lookup buttons available.
+   */
+  showWordFallback(word, anchorRect) {
+    const cleanWord = String(word || '').trim();
+    if (!cleanWord) {
+      this.hide();
+      return;
+    }
+    this._head.style.display = 'none';
+    this._rowsEl.style.borderTop = 'none';
+    this._rowsEl.style.paddingTop = '0';
+    this._termEl.textContent = cleanWord;
+    this._meaningEl.textContent = '';
+    this._meaningEl.classList.remove('is-loading', 'is-muted');
+    this._renderSearchRows([cleanWord]);
     this._openAt(anchorRect);
+  }
+
+  showError(word, _message, anchorRect) {
+    this.showWordFallback(word, anchorRect);
   }
 
   showChunk(chunk, anchorRect) {
@@ -195,6 +213,14 @@ export class ChunkHoverPopup {
     const meaningEn = String(chunk.meaningEn || '').trim();
     const subChunks = Array.isArray(chunk.subChunks) ? chunk.subChunks : [];
 
+    if (!meaningEn) {
+      this.showWordFallback(baseForm, anchorRect);
+      return;
+    }
+
+    this._head.style.display = '';
+    this._rowsEl.style.borderTop = '';
+    this._rowsEl.style.paddingTop = '';
     this._termEl.textContent = baseForm;
     this._meaningEl.textContent = meaningEn;
     this._meaningEl.classList.remove('is-muted', 'is-loading');

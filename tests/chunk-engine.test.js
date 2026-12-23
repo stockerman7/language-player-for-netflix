@@ -968,3 +968,125 @@ test('v1.3.2 SubtitlesTab initial synchronous snap, 00:00 flash guard, gap/seque
   assert.equal(tab._pendingScroll, null);
   assert.equal(tab._initialRevealTimer, null);
 });
+
+test('v1.3.6 promoteWordLookupToCueChunks upgrades hidden filtered-out AI chunks in-place to source: user and protects against AI batch merge', () => {
+  const immersionFilter = {
+    preset: 'immersion',
+    categories: {
+      idiom_phrasal: true,
+      spoken_expr: true,
+      cultural_icon: true,
+      advanced_vocab: false,
+    },
+  };
+  const cueText = 'The chandelier looked splintery in the attic.';
+  const existingChunks = [
+    {
+      surface: 'chandelier',
+      baseForm: 'chandelier',
+      meaningEn: 'a decorative hanging light with branches',
+      subChunks: [],
+      category: 'advanced_vocab',
+      source: 'ai',
+    },
+  ];
+
+  // Hidden by immersion filter initially
+  assert.equal(filterChunksBySettings(existingChunks, immersionFilter).length, 0);
+
+  // Alt+Hover promotes the hidden AI chunk in-place to source: 'user'
+  const promoted = promoteWordLookupToCueChunks({
+    cueText,
+    existingChunks,
+    clickedWord: 'chandelier',
+    clickedWordIdx: 1,
+    lookupResult: {
+      baseForm: 'chandelier',
+      meaningEn: 'a decorative hanging light with branches',
+      category: 'advanced_vocab',
+    },
+    chunkFilter: immersionFilter,
+  });
+  assert.equal(promoted.promoted, true);
+  assert.equal(promoted.chunks.length, 1);
+  assert.equal(promoted.chunk.source, 'user');
+  assert.equal(filterChunksBySettings(promoted.chunks, immersionFilter).length, 1);
+
+  // Re-promoting an already user-owned chunk is a no-op
+  const repeat = promoteWordLookupToCueChunks({
+    cueText,
+    existingChunks: promoted.chunks,
+    clickedWord: 'chandelier',
+    clickedWordIdx: 1,
+    lookupResult: {
+      baseForm: 'chandelier',
+      meaningEn: 'a decorative hanging light with branches',
+      category: 'advanced_vocab',
+    },
+    chunkFilter: immersionFilter,
+  });
+  assert.equal(repeat.promoted, false);
+
+  // Background AI batch merge preserves the user-promoted chunk over incoming AI duplicate
+  const merged = mergeAiChunksWithUserChunks(existingChunks, promoted.chunks);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].source, 'user');
+});
+
+test('v1.3.6 SubtitleOverlay snaps multi-word chunk space-gap Alt+Hover, keeps single-word popup on Alt release, and cancels dwell on popup enter', async () => {
+  const { SubtitleOverlay } = await import('../src/ui/overlay.js');
+  const overlay = Object.create(SubtitleOverlay.prototype);
+  overlay._renderedTokens = mapChunksToTokens('We should put up with it.', [
+    { surface: 'put up with', baseForm: 'put up with', meaningEn: 'tolerate', source: 'ai' },
+  ]);
+  overlay._renderedTokenEls = overlay._renderedTokens.map((tok, ti) => {
+    const dataset = { tokenIdx: String(ti) };
+    if (tok.isWord) {
+      dataset.word = tok.text;
+      dataset.wordIdx = String(tok.wordIdx);
+    }
+    if (tok.isChunkMember && tok.chunkIndex >= 0) {
+      dataset.chunkIdx = String(tok.chunkIndex);
+    }
+    return { dataset, isConnected: true };
+  });
+
+  // Space span between "put" and "up" inside chunk 0 snaps to adjacent word "put"
+  const spaceIdx = overlay._renderedTokens.findIndex(
+    (t) => !t.isWord && t.isChunkMember && t.chunkIndex === 0
+  );
+  assert.ok(spaceIdx >= 0);
+  const snapped = overlay._resolveAltWordTokenEl(overlay._renderedTokenEls[spaceIdx]);
+  assert.ok(snapped);
+  assert.equal(snapped.dataset.word, 'put');
+
+  // Alt keyup keeps an active visible single-word popup open while clearing _lastPromotedWordKey
+  let activatedParent = false;
+  overlay._lastPromotedWordKey = 'cue-1|2';
+  overlay._activeWordMode = true;
+  overlay._activeWordKey = 'cue-1|2';
+  overlay._activeWordInsideChunkIdx = 0;
+  overlay._pointerInZone = true;
+  overlay._renderedPrimaryChunks = [{ surface: 'put up with' }];
+  overlay._popup = { isVisible: () => true, isPointerInside: () => false };
+  overlay._activateChunkHover = () => {
+    activatedParent = true;
+  };
+  overlay._onWindowKeyUp({ key: 'Alt', code: 'AltLeft' });
+  assert.equal(overlay._lastPromotedWordKey, '');
+  assert.equal(overlay._activeWordMode, true);
+  assert.equal(activatedParent, false);
+
+  // Entering popup cancels both dismiss and dwell timers
+  let dwellCleared = 0;
+  let dismissCleared = 0;
+  overlay._cancelDwellTimer = () => {
+    dwellCleared += 1;
+  };
+  overlay._cancelDismissTimer = () => {
+    dismissCleared += 1;
+  };
+  overlay.onPopupPointerEnter();
+  assert.equal(dismissCleared, 1);
+  assert.equal(dwellCleared, 1);
+});

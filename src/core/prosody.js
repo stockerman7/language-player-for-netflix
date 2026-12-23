@@ -194,6 +194,13 @@ const MAJOR_PUNCT_PAUSE = 1.8;
 const MINOR_PUNCT_PAUSE = 1.2;
 const MAJOR_PUNCT_SEC = 0.28;
 const MINOR_PUNCT_SEC = 0.16;
+const SPEAKER_BREAK_PAUSE = 2.6;
+const SPEAKER_BREAK_SEC = 0.42;
+const SENTENCE_NEWLINE_BONUS_PAUSE = 0.6;
+const SENTENCE_NEWLINE_BONUS_SEC = 0.1;
+const RHYTHM_TRANSITION_BASE_MS = 95;
+const RHYTHM_TRANSITION_MIN_MS = 45;
+const RHYTHM_TRANSITION_MAX_MS = 160;
 const MAX_CACHE_ENTRIES = 240;
 
 const _timingCache = new Map();
@@ -495,21 +502,46 @@ export function estimateWordTimings(
     const stress = stressMap.get(i) || 'secondary';
     const syllables = estimateSyllables(tok.text);
 
-    // Inspect punctuation immediately following this word (up to next word or newline)
+    // Inspect punctuation and speaker-turn line breaks between this word and the next word
     let trailingPunct = '';
+    let sawNewline = false;
+    let afterNewlineText = '';
     for (let j = i + 1; j < tokens.length; j++) {
       const next = tokens[j];
-      if (!next || isWordToken(next) || next.type === 'newline') break;
+      if (!next || isWordToken(next)) break;
       if (isStageToken(next)) continue;
-      const txt = String(next.text || '');
-      if (txt.includes('\n')) {
-        trailingPunct += txt.split('\n')[0];
-        break;
+      if (next.type === 'newline') {
+        sawNewline = true;
+        continue;
       }
-      trailingPunct += txt;
+      const txt = String(next.text || '');
+      if (!sawNewline) {
+        const nlIdx = txt.indexOf('\n');
+        if (nlIdx >= 0) {
+          trailingPunct += txt.slice(0, nlIdx);
+          sawNewline = true;
+          afterNewlineText += txt.slice(nlIdx + 1);
+        } else {
+          trailingPunct += txt;
+        }
+      } else {
+        afterNewlineText += txt;
+      }
     }
 
-    const punctPause = getPunctuationPause(trailingPunct);
+    let punctPause = getPunctuationPause(trailingPunct);
+    let pauseSec = 0;
+    if (sawNewline && /^\s*[-–—]/.test(afterNewlineText)) {
+      // Explicit 2-speaker turn break (e.g. "- Hello.\n- How are you?")
+      punctPause = Math.max(punctPause, SPEAKER_BREAK_PAUSE);
+      pauseSec = SPEAKER_BREAK_SEC;
+    } else if (punctPause > 0) {
+      pauseSec = punctPause >= MAJOR_PUNCT_PAUSE ? MAJOR_PUNCT_SEC : MINOR_PUNCT_SEC;
+      if (sawNewline && punctPause >= MAJOR_PUNCT_PAUSE) {
+        punctPause += SENTENCE_NEWLINE_BONUS_PAUSE;
+        pauseSec += SENTENCE_NEWLINE_BONUS_SEC;
+      }
+    }
 
     entries.push({
       tokenIndex: i,
@@ -518,6 +550,7 @@ export function estimateWordTimings(
       stress,
       syllables,
       punctPause,
+      pauseSec,
       weight: syllables * (STRESS_WEIGHT[stress] || STRESS_WEIGHT.secondary),
       start: cueStart,
       end: safeEnd,
@@ -528,7 +561,7 @@ export function estimateWordTimings(
     return [];
   }
 
-  // Only add punctuation pause weight to non-final words (terminal punctuation happens after the last word)
+  // Only add punctuation/speaker pause weight to non-final words (terminal punctuation happens after the last word)
   let totalSyllables = 0;
   let midPunctSec = 0;
   for (let i = 0; i < entries.length; i++) {
@@ -536,9 +569,10 @@ export function estimateWordTimings(
     totalSyllables += item.syllables;
     if (i < entries.length - 1 && item.punctPause > 0) {
       item.weight += item.punctPause;
-      midPunctSec += item.punctPause >= MAJOR_PUNCT_PAUSE ? MAJOR_PUNCT_SEC : MINOR_PUNCT_SEC;
+      midPunctSec += item.pauseSec;
     }
     delete item.punctPause;
+    delete item.pauseSec;
   }
 
   // Prefer explicit word-level timestamps if provided by AI Sync
@@ -644,6 +678,16 @@ export function findActiveWordBeatIndex(timings, timeSec, hintIndex = -1) {
   }
 
   return -1;
+}
+
+/**
+ * Scale the rhythm highlight CSS transition duration inversely with video playbackRate
+ * so 0.5x..1.5x playback feels equally crisp without lagging behind fast speech.
+ */
+export function computeRhythmTransitionMs(playbackRate = 1) {
+  const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+  const scaled = Math.round(RHYTHM_TRANSITION_BASE_MS / rate);
+  return Math.max(RHYTHM_TRANSITION_MIN_MS, Math.min(RHYTHM_TRANSITION_MAX_MS, scaled));
 }
 
 export function clearProsodyCache() {

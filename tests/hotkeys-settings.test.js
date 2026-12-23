@@ -9,6 +9,7 @@ import {
 } from '../src/storage/settings.js';
 import { NetflixSubtitleAdapter } from '../src/netflix/adapter.js';
 import { computeNonOverlappingUpperBottomPx } from '../src/ui/overlay.js';
+import { attachSidePanelPointerAutoBlur } from '../src/sidepanel/focus-guard.js';
 
 function createFakeTarget() {
   let listener = null;
@@ -285,4 +286,147 @@ test('computeNonOverlappingUpperBottomPx pushes upper subtitle above lower subti
     }),
     938 // 1000 - 50 - 12
   );
+});
+
+test('attachSidePanelPointerAutoBlur blurs pointer-activated controls while preserving keyboard nav and text inputs', () => {
+  const createBus = () => {
+    const map = new Map();
+    return {
+      addEventListener(type, fn, capture = false) {
+        const key = `${type}:${Boolean(capture)}`;
+        if (!map.has(key)) map.set(key, new Set());
+        map.get(key).add(fn);
+      },
+      removeEventListener(type, fn, capture = false) {
+        const key = `${type}:${Boolean(capture)}`;
+        map.get(key)?.delete(fn);
+      },
+      emit(type, event = {}, capture = false) {
+        const key = `${type}:${Boolean(capture)}`;
+        for (const fn of map.get(key) || []) fn(event);
+      },
+    };
+  };
+
+  const docBus = createBus();
+  const winBus = createBus();
+  const doc = {
+    activeElement: null,
+    addEventListener: docBus.addEventListener,
+    removeEventListener: docBus.removeEventListener,
+  };
+  const win = {
+    addEventListener: winBus.addEventListener,
+    removeEventListener: winBus.removeEventListener,
+  };
+
+  const makeEl = (tagName, type = '') => {
+    const el = {
+      tagName,
+      type,
+      blurred: 0,
+      blur() {
+        this.blurred += 1;
+        if (doc.activeElement === this) doc.activeElement = null;
+      },
+      closest(selector) {
+        const parts = selector.split(',').map((s) => s.trim().toLowerCase());
+        const tag = tagName.toLowerCase();
+        const t = type.toLowerCase();
+        for (const part of parts) {
+          if (part === tag) return el;
+          const m = /^([a-z]+)\[type="([^"]+)"\]$/.exec(part);
+          if (m && m[1] === tag && m[2] === t) return el;
+        }
+        return null;
+      },
+    };
+    return el;
+  };
+
+  const detach = attachSidePanelPointerAutoBlur(doc, win);
+
+  // 1) Mouse click on a button / switch blurs it immediately
+  const switchBtn = makeEl('BUTTON', 'button');
+  doc.activeElement = switchBtn;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: switchBtn, detail: 1 }, false);
+  assert.equal(switchBtn.blurred, 1);
+  assert.equal(doc.activeElement, null);
+
+  // 2) Label-forwarded synthetic click (detail === 0 after pointerdown) blurs checkbox/switch
+  const checkbox = makeEl('INPUT', 'checkbox');
+  doc.activeElement = checkbox;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: checkbox, detail: 0 }, false);
+  assert.equal(checkbox.blurred, 1);
+  assert.equal(doc.activeElement, null);
+
+  // 3) Keyboard Tab + Enter activation (detail === 0, keyboard modality) preserves focus
+  const subTabBtn = makeEl('BUTTON', 'button');
+  doc.activeElement = subTabBtn;
+  docBus.emit('keydown', { key: 'Tab' }, true);
+  docBus.emit('click', { target: subTabBtn, detail: 0 }, false);
+  assert.equal(subTabBtn.blurred, 0);
+  assert.equal(doc.activeElement, subTabBtn);
+
+  // 4) Modifier-only key (Alt) before pointer click does NOT block auto-blur
+  const starBtn = makeEl('BUTTON', 'button');
+  doc.activeElement = starBtn;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('keydown', { key: 'Alt' }, true);
+  docBus.emit('click', { target: starBtn, detail: 0 }, false);
+  assert.equal(starBtn.blurred, 1);
+
+  // 5) <select> does NOT blur on click (keeps native menu open), blurs on pointer change,
+  //    and preserves focus on keyboard change
+  const langSelect = makeEl('SELECT');
+  doc.activeElement = langSelect;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: langSelect, detail: 1 }, false);
+  assert.equal(langSelect.blurred, 0);
+  docBus.emit('change', { target: langSelect }, false);
+  assert.equal(langSelect.blurred, 1);
+  assert.equal(doc.activeElement, null);
+
+  doc.activeElement = langSelect;
+  docBus.emit('keydown', { key: 'ArrowDown' }, true);
+  docBus.emit('change', { target: langSelect }, false);
+  assert.equal(langSelect.blurred, 1);
+  assert.equal(doc.activeElement, langSelect);
+
+  // 6) Range slider blurs on pointerup release (even when dragged and returned to same value)
+  const rangeInput = makeEl('INPUT', 'range');
+  doc.activeElement = rangeInput;
+  docBus.emit('pointerdown', {}, true);
+  winBus.emit('pointerup', {}, false);
+  assert.equal(rangeInput.blurred, 1);
+  assert.equal(doc.activeElement, null);
+
+  // 7) Text & password inputs are never auto-blurred
+  const textInput = makeEl('INPUT', 'text');
+  doc.activeElement = textInput;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: textInput, detail: 1 }, false);
+  docBus.emit('change', { target: textInput }, false);
+  winBus.emit('pointerup', {}, false);
+  assert.equal(textInput.blurred, 0);
+  assert.equal(doc.activeElement, textInput);
+
+  // 8) Clicking a button that already moved focus to a text input does NOT blur the input
+  const findBtn = makeEl('BUTTON', 'button');
+  doc.activeElement = textInput;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: findBtn, detail: 1 }, false);
+  assert.equal(findBtn.blurred, 0);
+  assert.equal(textInput.blurred, 0);
+  assert.equal(doc.activeElement, textInput);
+
+  // 9) Detach cleanly removes listeners
+  detach();
+  const afterBtn = makeEl('BUTTON', 'button');
+  doc.activeElement = afterBtn;
+  docBus.emit('pointerdown', {}, true);
+  docBus.emit('click', { target: afterBtn, detail: 1 }, false);
+  assert.equal(afterBtn.blurred, 0);
 });

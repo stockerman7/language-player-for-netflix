@@ -46,10 +46,11 @@ Netflix 영상 시청 중 영어 공부와 외국어 언어 학습·쉐도잉을
 ### 5. 한/영 자동 다국어 (`chrome.i18n`)
 - Chrome UI 언어 설정에 따라 **영어(기본)** ↔ **한국어(`ko`)** 자동 전환 (`_locales/en`, `_locales/ko` 369개 키 1:1 일치)
 
-### 6. MV3 안정성 및 자막 탐색 하드닝 (`v1.3.3` ~ `v1.3.5`)
+### 6. MV3 안정성 및 자막 탐색·포커스 하드닝 (`v1.3.3` ~ `v1.3.6`)
 - 우클릭 이미지 검색 메뉴 등록 직렬화(`lastError` 소비)로 중복 ID 경고 제거, AI 싱크 동기 락(`aiSyncInFlight`)으로 연속 클릭 경합 차단, Service Worker · Content Script · Offscreen 비동기 콜백 및 `sendResponse` 전역 보호
-- 사이드 패널 포커스 중 단축키 자동 전달(`DLP_HOTKEY_ACTION`), OS 키 꾹 누름 스로틀(`220ms`) 및 토글 중복 차단, 시크 안착 후 앵커 자동 해제, 슬라이더 드래그 시 전체 스냅샷 IPC 생략
-- 청크 호버↔좌클릭 1회 재생 충돌 해소(확장 쿠션 포함 전체 레이어 클릭 차단·`pointerdown` 타이머 취소·1회 재생 중 호버 억제) 및 일시 정지 이동 프레임 안전 오프셋(`+0.06s`)·리스트 클릭 즉시 하이라이트 적용
+- 사이드 패널 포커스 중 단축키·`Space`(재생/일시정지)·수식키(`Alt`/`Shift`/`Control`) 자동 전달(`DLP_HOTKEY_ACTION` / `DLP_TOGGLE_PLAY_PAUSE` / `DLP_MODIFIER_KEY`), `focus-guard.js` 포인터 조작 컨트롤 자동 포커스 해제(`blur`), OS 키 꾹 누름 스로틀(`220ms`) 및 토글 중복 차단, 시크 안착 후 앵커 자동 해제, 슬라이더 드래그 시 전체 스냅샷 IPC 생략
+- 청크 호버↔좌클릭 1회 재생 충돌 해소(확장 쿠션 포함 전체 레이어 클릭 차단·`pointerdown` 타이머 취소·1회 재생 중 호버 억제), 일시 정지 이동 프레임 안전 오프셋(`+0.06s`)·리스트 클릭 즉시 하이라이트 적용
+- `Opt+호버` 필터 숨김 청크 제자리 `user` 승격·공백 인접 단어 스냅·`Alt` 해제 시 팝업 유지·컴팩트 검색 행 폴백(`showWordFallback`), 배속(`playbackRate`) 비례 리듬 전환(`45~160ms`) 및 2인 화자 줄바꿈 휴지 보정
 
 ---
 
@@ -95,9 +96,9 @@ language-player-for-netflix/
 │   ├── storage/                 # 설정, 북마크 & 구간 재생 트래커, AI 싱크 캐시, 7.5MB 청크 LRU 캐시
 │   ├── background/              # Service Worker (사이드 패널, Gemini API, 전용 검색 탭, 컨텍스트 메뉴)
 │   ├── offscreen/               # 탭 오디오 캡처용 Offscreen Document
-│   ├── sidepanel/               # Chrome Side Panel 컨트롤러 및 스타일
+│   ├── sidepanel/               # Chrome Side Panel 컨트롤러, 포인터 자동 blur 가드(`focus-guard.js`) 및 스타일
 │   └── ui/                      # Shadow DOM 오버레이, 말풍선 청크 팝업, 재시청 모달, 플로팅 트리거, 4개 탭 UI
-└── tests/                       # Node 내장 테스트 러너 기반 단위 테스트 (70개)
+└── tests/                       # Node 내장 테스트 러너 기반 단위 테스트 (75개)
 ```
 
 ---
@@ -107,7 +108,7 @@ language-player-for-netflix/
 Node.js (v18+) 환경에서 외부 패키지 설치 없이 바로 검증할 수 있습니다.
 
 ```bash
-# 단위 테스트 실행 (70개)
+# 단위 테스트 실행 (75개)
 npm test
 
 # Chrome 웹 스토어 제출용 ZIP 생성

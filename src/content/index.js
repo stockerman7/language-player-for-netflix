@@ -584,6 +584,34 @@ class NetflixLanguagePlayerApp {
         return;
       }
 
+      if (message.type === 'DLP_TOGGLE_PLAY_PAUSE') {
+        if (this.isPlaybackActive() && this.isEnabled()) {
+          this.handleTogglePlayPause();
+        }
+        safeSendResponse({ ok: true });
+        return;
+      }
+
+      if (message.type === 'DLP_MODIFIER_KEY') {
+        if (
+          this.isPlaybackActive() &&
+          this.isEnabled() &&
+          this.ui &&
+          typeof this.ui.handleExternalModifierKey === 'function'
+        ) {
+          this.ui.handleExternalModifierKey({
+            phase: message.phase === 'up' ? 'up' : 'down',
+            key: String(message.key || ''),
+            altKey: Boolean(message.altKey),
+            shiftKey: Boolean(message.shiftKey),
+            ctrlKey: Boolean(message.ctrlKey),
+            metaKey: Boolean(message.metaKey),
+          });
+        }
+        safeSendResponse({ ok: true });
+        return;
+      }
+
       if (message.type === 'DLP_SYNC_CUE' && message.cue) {
         this.syncToCue(message.cue);
         safeSendResponse({ ok: true });
@@ -1132,6 +1160,11 @@ class NetflixLanguagePlayerApp {
 
         const primaryIsEnglish = this._isPrimaryTrackEnglish(state);
         const isRepeatReplay = this._isRhythmRepeatReplayActive(currentTime, primaryCue);
+        const video = typeof this.clock.getVideo === 'function' ? this.clock.getVideo() : null;
+        const playbackRate =
+          video && Number.isFinite(video.playbackRate) && video.playbackRate > 0
+            ? video.playbackRate
+            : 1;
 
         this.ui.renderTime({
           currentTime,
@@ -1141,6 +1174,7 @@ class NetflixLanguagePlayerApp {
           primaryIsEnglish,
           isRepeatReplay,
           isReplayActive: Boolean(this._activeClipStop),
+          playbackRate,
         });
 
         if (
@@ -1230,6 +1264,17 @@ class NetflixLanguagePlayerApp {
       this._rafId = requestAnimationFrame(tick);
     };
     this._rafId = requestAnimationFrame(tick);
+  }
+
+  handleTogglePlayPause() {
+    if (this._chunkPromptActiveKey) return;
+    this._hoverPausedByChunk = false;
+    if (this.clock.isPaused()) {
+      Promise.resolve(this.clock.resume()).catch(() => {});
+    } else {
+      this._cancelBookmarkClipPlayback();
+      this.clock.pause();
+    }
   }
 
   handleHotkeyAction(action) {
@@ -2537,6 +2582,13 @@ class NetflixLanguagePlayerApp {
 
   async _handleChunkPromoteWord({ cue, word, wordIdx, lookupResult }) {
     if (!cue || !cue.id || !lookupResult) return { promoted: false };
+    const startHydrateKey = this._getCurrentChunkHydrateKey();
+    if (startHydrateKey && this._chunkHydratedKey !== startHydrateKey) {
+      await this._ensureChunkCacheHydrated();
+      if (this._getCurrentChunkHydrateKey() !== startHydrateKey) {
+        return { promoted: false };
+      }
+    }
     const existing = this._chunkCache.get(cue.id);
     const existingChunks = existing && Array.isArray(existing.chunks) ? existing.chunks : [];
 
@@ -2546,6 +2598,7 @@ class NetflixLanguagePlayerApp {
       clickedWord: word,
       clickedWordIdx: wordIdx,
       lookupResult,
+      chunkFilter: this.settings.get().chunkFilter,
     });
 
     if (res.promoted) {

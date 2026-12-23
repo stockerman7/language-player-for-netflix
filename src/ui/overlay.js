@@ -5,7 +5,11 @@
 
 import { DEFAULT_RHYTHM, SHADOW_MAP, WEIGHT_MAP } from '../storage/settings.js';
 import { mapChunksToTokens } from '../core/chunk-engine.js';
-import { estimateWordTimings, findActiveWordBeatIndex } from '../core/prosody.js';
+import {
+  computeRhythmTransitionMs,
+  estimateWordTimings,
+  findActiveWordBeatIndex,
+} from '../core/prosody.js';
 import { t } from '../core/i18n.js';
 
 const MIN_SUBTITLE_GAP_PX = 10;
@@ -90,6 +94,7 @@ export class SubtitleOverlay {
     this._activeBeatTimingIdx = -1;
     this._activeBeatEl = null;
     this._rhythmVarsSig = '';
+    this._appliedRhythmTransitionMs = 95;
     this._nonRhythmSettingsSig = '';
 
     // Chunk hover / modifier state
@@ -100,8 +105,12 @@ export class SubtitleOverlay {
     this._pendingChunkIdx = -1;
     this._dismissTimer = null;
     this._hoveredWordEl = null;
+    this._lastPointerClientX = null;
+    this._lastPointerClientY = null;
     this._activeChunkIdx = -1;
     this._activeWordMode = false; // true while Opt+Hover popup is showing
+    this._activeWordKey = '';
+    this._lastPromotedWordKey = '';
     this._activeWordInsideChunkIdx = -1;
     this._lookupSeq = 0;
     this._pendingChunkRefresh = false;
@@ -328,7 +337,11 @@ export class SubtitleOverlay {
     }
 
     // Extended hover cushion auto-pause when entering primary subtitle zone
-    pLayer.el.addEventListener('pointerenter', () => {
+    pLayer.el.addEventListener('pointerenter', (e) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        this._lastPointerClientX = e.clientX;
+        this._lastPointerClientY = e.clientY;
+      }
       if (!this._isChunkInteractive()) return;
       this._pointerInZone = true;
       this._syncRhythmHoverPauseClass();
@@ -338,17 +351,31 @@ export class SubtitleOverlay {
       }
     });
 
+    pLayer.el.addEventListener('pointermove', (e) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        this._lastPointerClientX = e.clientX;
+        this._lastPointerClientY = e.clientY;
+      }
+    });
+
     pLayer.el.addEventListener('pointerleave', () => {
       this._pointerInZone = false;
       this._suppressHoverDuringReplay = false;
+      this._lastPromotedWordKey = '';
       this._syncRhythmHoverPauseClass();
       this._hoveredWordEl = null;
+      this._lastPointerClientX = null;
+      this._lastPointerClientY = null;
       this._cancelHoverPauseTimer();
       this._cancelDwellTimer();
       this._scheduleDismiss();
     });
 
     pLayer.textEl.addEventListener('pointerover', (e) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        this._lastPointerClientX = e.clientX;
+        this._lastPointerClientY = e.clientY;
+      }
       if (!this._isChunkInteractive()) return;
       const tokEl = e.target && typeof e.target.closest === 'function'
         ? e.target.closest('.dlp-tok')
@@ -386,9 +413,11 @@ export class SubtitleOverlay {
       }
 
       // Opt(Alt) + Hover -> contextual single-word lookup & instant chunk promotion
+      // (snaps space/punctuation spans inside a multi-word chunk to the nearest adjacent word)
       if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        if (tokEl.dataset.word) {
-          this._handleAltWordHover(tokEl);
+        const wordTokEl = this._resolveAltWordTokenEl(tokEl);
+        if (wordTokEl) {
+          this._handleAltWordHover(wordTokEl);
         }
         return;
       }
@@ -403,31 +432,47 @@ export class SubtitleOverlay {
         if (this._popup) this._popup.hide();
         this._activeChunkIdx = -1;
         this._activeWordMode = false;
+        this._activeWordKey = '';
         this._activeWordInsideChunkIdx = -1;
       }
     });
 
-    // Recover chunk hover smoothly if pointer stays on the same token after 1-shot replay ends
-    // or after a DOM rebuild (e.g., toggling Rhythm ON/OFF while cursor rests over a chunk).
+    // Handle Opt+Hover immediately on pointermove (even when Side Panel has focus or DOM rebuilt)
+    // and recover standard chunk hover smoothly after 1-shot replay or Rhythm/chunk DOM rebuilds.
     pLayer.textEl.addEventListener('pointermove', (e) => {
+      if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+        this._lastPointerClientX = e.clientX;
+        this._lastPointerClientY = e.clientY;
+      }
+      if (!this._isChunkInteractive()) return;
+
+      const tokEl = e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('.dlp-tok')
+        : null;
+      if (!tokEl) return;
+
+      this._pointerInZone = true;
+      if (tokEl.dataset.word) {
+        this._hoveredWordEl = tokEl;
+      }
+
+      if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        const wordTokEl = this._resolveAltWordTokenEl(tokEl);
+        if (wordTokEl) {
+          this._handleAltWordHover(wordTokEl);
+        }
+        return;
+      }
+
       if (
         this._suppressHoverDuringReplay ||
-        !this._isChunkInteractive() ||
         this._activeChunkIdx >= 0 ||
         this._activeWordMode ||
         this._dwellTimer
       ) {
         return;
       }
-      if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
-      const tokEl = e.target && typeof e.target.closest === 'function'
-        ? e.target.closest('.dlp-tok')
-        : null;
-      if (!tokEl) return;
-      this._pointerInZone = true;
-      if (tokEl.dataset.word) {
-        this._hoveredWordEl = tokEl;
-      }
+      if (e.shiftKey || e.ctrlKey || e.metaKey) return;
       const chunkIdx = Number(tokEl.dataset.chunkIdx);
       if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
         this._scheduleChunkHover(chunkIdx);
@@ -457,6 +502,7 @@ export class SubtitleOverlay {
 
   onPopupPointerEnter() {
     this._cancelDismissTimer();
+    this._cancelDwellTimer();
   }
 
   onPopupPointerLeave() {
@@ -465,44 +511,121 @@ export class SubtitleOverlay {
     }
   }
 
-  _onWindowKeyDown(e) {
-    if (!this._isChunkInteractive() || !this._pointerInZone || !this._hoveredWordEl) return;
+  /**
+   * Resolve a word token for Alt(Option)+Hover: if the cursor rests on a space/punctuation
+   * span inside a multi-word chunk, snap cleanly to the nearest adjacent word in that chunk.
+   */
+  _resolveAltWordTokenEl(tokEl) {
+    if (!tokEl || !tokEl.dataset) return null;
+    if (tokEl.dataset.word) return tokEl;
+    const tokIdx = Number(tokEl.dataset.tokenIdx);
+    const chunkIdx = Number(tokEl.dataset.chunkIdx);
+    if (!Number.isInteger(tokIdx) || !Number.isInteger(chunkIdx) || chunkIdx < 0) {
+      return null;
+    }
+    for (const delta of [-1, 1, -2, 2]) {
+      const candIdx = tokIdx + delta;
+      if (candIdx < 0 || candIdx >= this._renderedTokens.length) continue;
+      const cand = this._renderedTokens[candIdx];
+      const candEl = this._renderedTokenEls[candIdx];
+      if (cand && cand.isWord && cand.chunkIndex === chunkIdx && candEl && candEl.dataset?.word) {
+        return candEl;
+      }
+    }
+    return null;
+  }
 
-    // Pressing Alt while cursor is already resting over a word
-    if (e.key === 'Alt' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      if (this._hoveredWordEl.isConnected && this._hoveredWordEl.dataset.word) {
-        this._handleAltWordHover(this._hoveredWordEl);
+  _resolveHoveredTokenEl() {
+    const textEl = this._layers?.primary?.textEl;
+    if (!textEl) return null;
+    if (
+      this._hoveredWordEl &&
+      this._hoveredWordEl.isConnected &&
+      textEl.contains(this._hoveredWordEl)
+    ) {
+      return this._hoveredWordEl;
+    }
+    if (Number.isFinite(this._lastPointerClientX) && Number.isFinite(this._lastPointerClientY)) {
+      const rootNode = this._container && typeof this._container.getRootNode === 'function'
+        ? this._container.getRootNode()
+        : document;
+      const hit =
+        rootNode && typeof rootNode.elementFromPoint === 'function'
+          ? rootNode.elementFromPoint(this._lastPointerClientX, this._lastPointerClientY)
+          : document.elementFromPoint(this._lastPointerClientX, this._lastPointerClientY);
+      const tokEl = hit && typeof hit.closest === 'function' ? hit.closest('.dlp-tok') : null;
+      if (tokEl && textEl.contains(tokEl)) {
+        this._hoveredWordEl = tokEl;
+        this._pointerInZone = true;
+        return tokEl;
+      }
+    }
+    return null;
+  }
+
+  handleExternalModifierKey({ phase = 'down', key = '', altKey = false, shiftKey = false, ctrlKey = false, metaKey = false } = {}) {
+    const synthetic = {
+      key,
+      altKey: Boolean(altKey),
+      shiftKey: Boolean(shiftKey),
+      ctrlKey: Boolean(ctrlKey),
+      metaKey: Boolean(metaKey),
+      repeat: false,
+    };
+    if (phase === 'up') {
+      this._onWindowKeyUp(synthetic);
+    } else {
+      this._onWindowKeyDown(synthetic);
+    }
+  }
+
+  _onWindowKeyDown(e) {
+    if (e.repeat) return;
+    if (!this._isChunkInteractive()) return;
+    const tokEl = this._resolveHoveredTokenEl();
+    if (!this._pointerInZone || !tokEl) return;
+
+    const isAlt = e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight';
+    const isCtrl = e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight';
+    const isShift = e.key === 'Shift' || e.code === 'ShiftLeft' || e.code === 'ShiftRight';
+
+    // Pressing Alt while cursor is already resting over a word (or space inside a multi-word chunk)
+    if (isAlt && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const wordTokEl = this._resolveAltWordTokenEl(tokEl);
+      if (wordTokEl) {
+        this._handleAltWordHover(wordTokEl);
       }
       return;
     }
 
     // Pressing Control while cursor is already resting over a word/chunk
-    if (e.key === 'Control' && !e.altKey && !e.metaKey && !e.shiftKey) {
-      if (this._hoveredWordEl.isConnected) {
-        this._handleCtrlClearChunkCache(this._hoveredWordEl);
-      }
+    if (isCtrl && !e.altKey && !e.metaKey && !e.shiftKey) {
+      this._handleCtrlClearChunkCache(tokEl);
       return;
     }
 
     // Pressing Shift while cursor is already resting over a chunk
-    if (e.key === 'Shift' && !e.altKey && !e.ctrlKey && !e.metaKey) {
-      if (this._hoveredWordEl.isConnected) {
-        const chunkIdx = Number(this._hoveredWordEl.dataset.chunkIdx);
-        if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
-          this._handleShiftRemoveChunk(chunkIdx);
-        }
+    if (isShift && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const chunkIdx = Number(tokEl.dataset.chunkIdx);
+      if (Number.isInteger(chunkIdx) && chunkIdx >= 0) {
+        this._handleShiftRemoveChunk(chunkIdx);
       }
     }
   }
 
   _onWindowKeyUp(e) {
-    if (e.key !== 'Alt') return;
+    const isAlt = e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight';
+    if (!isAlt) return;
+    this._lastPromotedWordKey = '';
     if (!this._activeWordMode) return;
-    if (this._popup && this._popup.isPointerInside()) return;
+    // Keep active single-word Alt/Option peek open after releasing Alt so the user can read
+    // or slide into the popup without holding Alt down; moving tokens or leaving restores chunk hover.
+    if (this._popup && (this._popup.isVisible() || this._popup.isPointerInside())) return;
 
-    // When releasing Alt over a word inside an existing chunk, restore parent chunk popup smoothly
+    // Fallback: if popup is not visible, restore parent chunk hover smoothly
     const parentIdx = this._activeWordInsideChunkIdx;
     this._activeWordMode = false;
+    this._activeWordKey = '';
     this._activeWordInsideChunkIdx = -1;
 
     if (parentIdx >= 0 && this._pointerInZone && this._renderedPrimaryChunks[parentIdx]) {
@@ -588,6 +711,8 @@ export class SubtitleOverlay {
     this._clearHoverHighlight();
     this._activeChunkIdx = -1;
     this._activeWordMode = false;
+    this._activeWordKey = '';
+    this._lastPromotedWordKey = '';
     this._activeWordInsideChunkIdx = -1;
     if (this._popup) this._popup.hide();
 
@@ -650,6 +775,7 @@ export class SubtitleOverlay {
     this._cancelDwellTimer();
     this._lookupSeq += 1;
     this._activeWordMode = false;
+    this._activeWordKey = '';
     this._activeWordInsideChunkIdx = -1;
     this._activeChunkIdx = chunkIdx;
     this._clearHoverHighlight();
@@ -675,6 +801,17 @@ export class SubtitleOverlay {
     const wordIdx = Number(tokEl.dataset.wordIdx);
     const parentChunkIdx = Number(tokEl.dataset.chunkIdx);
     const isInsideChunk = Number.isInteger(parentChunkIdx) && parentChunkIdx >= 0;
+    const wordKey = `${cue.id || ''}|${Number.isFinite(wordIdx) ? wordIdx : word}`;
+
+    // Deduplicate rapid pointerover/pointermove/keydown events on the exact same word
+    // (including right after promotion while Alt is still held down)
+    if (
+      (this._activeWordMode && this._activeWordKey === wordKey) ||
+      (this._lastPromotedWordKey && this._lastPromotedWordKey === wordKey)
+    ) {
+      return;
+    }
+    this._lastPromotedWordKey = '';
 
     // Immediately pause on Opt+Hover even before zone/dwell timer
     this._cancelHoverPauseTimer();
@@ -687,17 +824,22 @@ export class SubtitleOverlay {
 
     const seq = ++this._lookupSeq;
     this._activeWordMode = true;
+    this._activeWordKey = wordKey;
     this._activeWordInsideChunkIdx = isInsideChunk ? parentChunkIdx : -1;
     this._activeChunkIdx = -1;
     this._clearHoverHighlight();
     tokEl.classList.add('is-word-hover');
 
     const anchorRect = tokEl.getBoundingClientRect();
-    if (this._popup) {
+    const hasApiKey = Boolean(String(this._settings?.chunkApi?.apiKey || '').trim());
+    if (this._popup && hasApiKey) {
       this._popup.showLoading(word, anchorRect);
     }
 
-    if (!this._onLookupWord) return;
+    if (!this._onLookupWord) {
+      if (this._popup) this._popup.showWordFallback(word, anchorRect);
+      return;
+    }
     const res = await this._onLookupWord({
       cue,
       word,
@@ -705,18 +847,21 @@ export class SubtitleOverlay {
       isInsideChunk,
     });
 
-    if (seq !== this._lookupSeq) return;
-    if (this._activeCues.primary?.id !== cue.id) return;
-
     if (!res || !res.ok) {
+      if (seq !== this._lookupSeq || this._activeCues.primary?.id !== cue.id) return;
       if (this._popup) {
-        this._popup.showError(word, res?.error || t('errWordFail', undefined, 'Failed to look up word meaning.'), anchorRect);
+        if (typeof this._popup.showWordFallback === 'function') {
+          this._popup.showWordFallback(word, anchorRect);
+        } else {
+          this._popup.showError(word, '', anchorRect);
+        }
       }
       return;
     }
 
     // If word is inside an existing chunk: show contextual word meaning ONLY without altering parent chunk
     if (isInsideChunk) {
+      if (seq !== this._lookupSeq || this._activeCues.primary?.id !== cue.id) return;
       if (this._popup) {
         this._popup.showChunk(
           {
@@ -731,7 +876,8 @@ export class SubtitleOverlay {
       return;
     }
 
-    // Non-chunk word: promote to user chunk & immediately re-render dotted underline in-place
+    // Non-chunk word: ALWAYS promote & persist once lookup succeeds — even if pointer briefly
+    // drifted or Alt was released mid-flight — so dotted underline is never lost.
     if (this._onPromoteWord) {
       const promoted = await this._onPromoteWord({
         cue,
@@ -739,16 +885,27 @@ export class SubtitleOverlay {
         wordIdx,
         lookupResult: { baseForm: res.baseForm, meaningEn: res.meaningEn },
       });
-      if (seq !== this._lookupSeq || this._activeCues.primary?.id !== cue.id) return;
 
       if (promoted && promoted.promoted && promoted.chunk) {
-        this._activeWordMode = false;
-        this._activeWordInsideChunkIdx = -1;
-        this.refreshChunks({ force: true, highlightChunk: promoted.chunk });
+        const sameCue = this._activeCues.primary?.id === cue.id;
+        const stillSameLookup = sameCue && seq === this._lookupSeq;
+        if (stillSameLookup) {
+          this._activeWordMode = false;
+          this._activeWordKey = '';
+          this._lastPromotedWordKey = wordKey;
+          this._activeWordInsideChunkIdx = -1;
+          this.refreshChunks({ force: true, highlightChunk: promoted.chunk });
+        } else if (sameCue) {
+          const hasActiveOtherHover =
+            this._activeWordMode ||
+            (this._activeChunkIdx >= 0 && Boolean(this._popup?.isVisible()));
+          this.refreshChunks({ force: !hasActiveOtherHover });
+        }
         return;
       }
     }
 
+    if (seq !== this._lookupSeq || this._activeCues.primary?.id !== cue.id) return;
     if (this._popup) {
       this._popup.showChunk(
         {
@@ -772,6 +929,8 @@ export class SubtitleOverlay {
     this._clearHoverHighlight();
     this._activeChunkIdx = -1;
     this._activeWordMode = false;
+    this._activeWordKey = '';
+    this._lastPromotedWordKey = '';
     this._activeWordInsideChunkIdx = -1;
     if (this._popup) this._popup.hide();
 
@@ -804,6 +963,8 @@ export class SubtitleOverlay {
     this._clearHoverHighlight();
     this._activeChunkIdx = -1;
     this._activeWordMode = false;
+    this._activeWordKey = '';
+    this._lastPromotedWordKey = '';
     this._activeWordInsideChunkIdx = -1;
     if (this._popup) this._popup.hide();
 
@@ -840,9 +1001,15 @@ export class SubtitleOverlay {
 
     if (highlightChunk) {
       const targetSurface = String(highlightChunk.surface || '').toLowerCase();
-      const idx = this._renderedPrimaryChunks.findIndex(
+      const targetBase = String(highlightChunk.baseForm || '').toLowerCase();
+      let idx = this._renderedPrimaryChunks.findIndex(
         (c) => c && String(c.surface || '').toLowerCase() === targetSurface
       );
+      if (idx < 0 && targetBase) {
+        idx = this._renderedPrimaryChunks.findIndex(
+          (c) => c && String(c.baseForm || '').toLowerCase() === targetBase
+        );
+      }
       if (idx >= 0) {
         this._activateChunkHover(idx);
       }
@@ -953,6 +1120,8 @@ export class SubtitleOverlay {
       this._hoveredWordEl = null;
       this._activeChunkIdx = -1;
       this._activeWordMode = false;
+      this._activeWordKey = '';
+      this._lastPromotedWordKey = '';
       this._activeWordInsideChunkIdx = -1;
       this._lookupSeq += 1;
       this._pendingChunkRefresh = false;
@@ -1002,8 +1171,21 @@ export class SubtitleOverlay {
     }
   }
 
-  updateRhythmTime(currentTime, { isRepeatReplay = false, isReplayActive = false } = {}) {
+  updateRhythmTime(
+    currentTime,
+    { isRepeatReplay = false, isReplayActive = false, playbackRate = 1 } = {}
+  ) {
     this._lastPlaybackTime = Number(currentTime) || 0;
+    const nextTransitionMs = computeRhythmTransitionMs(playbackRate);
+    if (nextTransitionMs !== this._appliedRhythmTransitionMs) {
+      this._appliedRhythmTransitionMs = nextTransitionMs;
+      if (this._layers?.primary?.el) {
+        this._layers.primary.el.style.setProperty(
+          '--dlp-rhythm-transition-ms',
+          `${nextTransitionMs}ms`
+        );
+      }
+    }
     const replayNow = Boolean(isReplayActive);
     if (this._suppressHoverDuringReplay) {
       if (
@@ -1222,6 +1404,7 @@ export class SubtitleOverlay {
             }
             span.className = classes.join(' ');
             span.textContent = tok.text;
+            span.dataset.tokenIdx = String(ti);
             if (tok.isWord) {
               span.dataset.word = tok.text;
               span.dataset.wordIdx = String(tok.wordIdx);
@@ -1236,6 +1419,9 @@ export class SubtitleOverlay {
           }
         }
         layer.textEl.appendChild(frag);
+        if (this._pointerInZone) {
+          this._resolveHoveredTokenEl();
+        }
         // Restore active chunk highlight across DOM rebuilds (e.g. toggling Rhythm ON/OFF while hovering)
         if (!this._activeWordMode && this._activeChunkIdx >= 0 && this._popup?.isVisible()) {
           if (this._renderedPrimaryChunks[this._activeChunkIdx]) {

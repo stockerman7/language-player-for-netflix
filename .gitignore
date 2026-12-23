@@ -25,4 +25,5 @@ store-assets/
 
 # Local working specs & checklists (excluded from repository)
 *_spec.md
+*_spec_*.md
 netflix_porting_checklist.md

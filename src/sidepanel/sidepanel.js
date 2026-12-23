@@ -16,6 +16,7 @@ import { SubtitlesTab } from '../ui/tab-subtitles.js';
 import { SettingsTab } from '../ui/tab-settings.js';
 import { HotkeysTab } from '../ui/tab-hotkeys.js';
 import { ApiTab } from '../ui/tab-api.js';
+import { attachSidePanelPointerAutoBlur } from './focus-guard.js';
 
 const CHUNK_STAT_MODE_KEY = 'dlp_chunk_stat_mode';
 
@@ -94,6 +95,7 @@ class SidePanelController {
     this._isRecordingHotkey = false;
     this._lastPanelHotkeyCode = '';
     this._lastPanelHotkeyAt = 0;
+    this._detachPointerAutoBlur = null;
 
     this._bodyEl = document.getElementById('dlp-sp-body');
     this._brandDot = document.getElementById('dlp-brand-dot');
@@ -238,6 +240,7 @@ class SidePanelController {
     applyDocumentI18n(document);
     // Select [자막] tab at t=0ms so its flex layout height is ready before first state arrives
     this._selectTab('subtitles');
+    this._detachPointerAutoBlur = attachSidePanelPointerAutoBlur(document, window);
 
     const [win, queriedTabs] = await Promise.all([
       chrome.windows.getCurrent().catch(() => null),
@@ -318,64 +321,134 @@ class SidePanelController {
       });
     }
 
-    // Cmd+F / Ctrl+F opens subtitle search; other playback hotkeys forward directly to the active Netflix tab
-    window.addEventListener('keydown', (e) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
-        e.preventDefault();
-        if (this.activeTabName !== 'subtitles') {
-          this._selectTab('subtitles');
-        }
-        this.subtitlesTab.openFind();
-        return;
+    const isTextEditableTarget = (target) => {
+      if (!target || typeof target !== 'object') return false;
+      const tag = String(target.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return true;
+      if (tag === 'INPUT') {
+        const inputType = String(target.type || 'text').toLowerCase();
+        return !['range', 'checkbox', 'radio', 'button', 'color'].includes(inputType);
       }
-      if (e.key === 'Escape' && this.activeTabName === 'subtitles' && this.subtitlesTab.isFindOpen()) {
-        e.preventDefault();
-        this.subtitlesTab.closeFind();
-        return;
-      }
-      if (this._isRecordingHotkey || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (!this.connected || !this.playbackActive || this.settings.get().enabled === false) return;
+      return false;
+    };
 
-      const target = e.target;
-      if (target && typeof target === 'object') {
-        const tag = String(target.tagName || '').toUpperCase();
-        if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
-        if (tag === 'INPUT') {
-          const inputType = String(target.type || 'text').toLowerCase();
-          if (!['range', 'checkbox', 'radio', 'button', 'color'].includes(inputType)) {
+    // Cmd+F / Ctrl+F opens subtitle search; Space toggles video play/pause;
+    // Alt/Shift/Control modifier keys & playback hotkeys forward directly to the active Netflix tab
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
+          e.preventDefault();
+          if (this.activeTabName !== 'subtitles') {
+            this._selectTab('subtitles');
+          }
+          this.subtitlesTab.openFind();
+          return;
+        }
+        if (e.key === 'Escape' && this.activeTabName === 'subtitles' && this.subtitlesTab.isFindOpen()) {
+          e.preventDefault();
+          this.subtitlesTab.closeFind();
+          return;
+        }
+        if (this._isRecordingHotkey) return;
+        if (!this.connected || !this.playbackActive || this.settings.get().enabled === false) return;
+
+        // Forward modifier keydowns (Alt/Option, Shift, Control — matching both e.key and e.code)
+        // so Opt+Hover / Shift+Hover / Ctrl+Hover work seamlessly while Side Panel holds focus.
+        const isAlt = e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight';
+        const isCtrl = e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight';
+        const isShift = e.key === 'Shift' || e.code === 'ShiftLeft' || e.code === 'ShiftRight';
+        if (
+          !e.repeat &&
+          (isAlt || isCtrl || (isShift && !isTextEditableTarget(e.target)))
+        ) {
+          this._sendToActiveTab({
+            type: 'DLP_MODIFIER_KEY',
+            phase: 'down',
+            key: isAlt ? 'Alt' : isCtrl ? 'Control' : 'Shift',
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+          });
+          return;
+        }
+
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (isTextEditableTarget(e.target)) return;
+
+        // Spacebar toggles play/pause on the active Netflix video even when Side Panel is focused
+        if (e.code === 'Space' && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) {
+            this._sendToActiveTab({ type: 'DLP_TOGGLE_PLAY_PAUSE' });
+          }
+          return;
+        }
+
+        const hotkeys = this.settings.get().hotkeys;
+        const code = e.code;
+        if (!hotkeys || !code) return;
+
+        let matchedAction = null;
+        for (const action of HOTKEY_ACTIONS) {
+          const entry = hotkeys[action];
+          if (entry && entry.enabled && entry.code === code) {
+            matchedAction = action;
+            break;
+          }
+        }
+        if (!matchedAction) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const nowMs = Date.now();
+        if (e.repeat) {
+          if (NON_REPEATABLE_ACTIONS.has(matchedAction)) return;
+          if (this._lastPanelHotkeyCode === code && nowMs - this._lastPanelHotkeyAt < REPEAT_THROTTLE_MS) {
             return;
           }
         }
-      }
+        this._lastPanelHotkeyCode = code;
+        this._lastPanelHotkeyAt = nowMs;
+        this._sendToActiveTab({ type: 'DLP_HOTKEY_ACTION', action: matchedAction });
+      },
+      true
+    );
 
-      const hotkeys = this.settings.get().hotkeys;
-      const code = e.code;
-      if (!hotkeys || !code) return;
-
-      let matchedAction = null;
-      for (const action of HOTKEY_ACTIONS) {
-        const entry = hotkeys[action];
-        if (entry && entry.enabled && entry.code === code) {
-          matchedAction = action;
-          break;
-        }
-      }
-      if (!matchedAction) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      const nowMs = Date.now();
-      if (e.repeat) {
-        if (NON_REPEATABLE_ACTIONS.has(matchedAction)) return;
-        if (this._lastPanelHotkeyCode === code && nowMs - this._lastPanelHotkeyAt < REPEAT_THROTTLE_MS) {
+    window.addEventListener(
+      'keyup',
+      (e) => {
+        if (this._isRecordingHotkey) return;
+        if (!this.connected || !this.playbackActive || this.settings.get().enabled === false) return;
+        if (
+          !isTextEditableTarget(e.target) &&
+          e.code === 'Space' &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
           return;
         }
-      }
-      this._lastPanelHotkeyCode = code;
-      this._lastPanelHotkeyAt = nowMs;
-      this._sendToActiveTab({ type: 'DLP_HOTKEY_ACTION', action: matchedAction });
-    });
+        const isAlt = e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight';
+        if (!isAlt) return;
+        this._sendToActiveTab({
+          type: 'DLP_MODIFIER_KEY',
+          phase: 'up',
+          key: 'Alt',
+          altKey: false,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+        });
+      },
+      true
+    );
 
     // Settings updates (from either this Side Panel or shortcut/content script)
     this.settings.subscribe(() => {
@@ -520,6 +593,10 @@ class SidePanelController {
     // Clean up drag mode / hotkey recording / session audio stream when Side Panel closes
     window.addEventListener('pagehide', () => {
       this._closing = true;
+      if (this._detachPointerAutoBlur) {
+        this._detachPointerAutoBlur();
+        this._detachPointerAutoBlur = null;
+      }
       this._stopSessionAudioStream();
       this._clearRetryTimers();
       if (this._healthTimer) {

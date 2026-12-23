@@ -5,6 +5,7 @@ import { tokenizeSubtitleText, mapChunksToTokens } from '../src/core/chunk-engin
 import {
   clearProsodyCache,
   classifyStress,
+  computeRhythmTransitionMs,
   estimateSyllables,
   estimateWordTimings,
   findActiveWordBeatIndex,
@@ -205,4 +206,36 @@ test('sanitizeSettings enforces defaults and bounds for rhythm settings', () => 
   assert.equal(clamped.rhythm.unstressedOpacity, 50);
   assert.equal(clamped.rhythm.boxOpacity, 50);
   assert.equal(clamped.rhythm.timingOffset, -0.5);
+});
+
+test('computeRhythmTransitionMs scales inversely with playbackRate and clamps cleanly', () => {
+  assert.equal(computeRhythmTransitionMs(1.0), 95);
+  assert.equal(computeRhythmTransitionMs(1.5), 63);
+  assert.equal(computeRhythmTransitionMs(2.0), 48);
+  assert.equal(computeRhythmTransitionMs(3.0), 45);
+  assert.equal(computeRhythmTransitionMs(0.75), 127);
+  assert.equal(computeRhythmTransitionMs(0.5), 160);
+  assert.equal(computeRhythmTransitionMs(0), 95);
+  assert.equal(computeRhythmTransitionMs(NaN), 95);
+});
+
+test('estimateWordTimings allocates speaker-turn pause on 2-speaker newline dashes without penalizing soft wraps', () => {
+  clearProsodyCache();
+  const twoSpeaker = estimateWordTimings(
+    { id: 'spk-2', start: 0, end: 2.5, text: '- Never\n- Stop' },
+    tokenizeSubtitleText('- Never\n- Stop')
+  );
+  const softWrap = estimateWordTimings(
+    { id: 'wrap-2', start: 0, end: 2.5, text: 'Never\nStop' },
+    tokenizeSubtitleText('Never\nStop')
+  );
+  const singleLine = estimateWordTimings(
+    { id: 'single-2', start: 0, end: 2.5, text: 'Never Stop' },
+    tokenizeSubtitleText('Never Stop')
+  );
+
+  assert.ok(twoSpeaker[1].start > softWrap[1].start + 0.15);
+  assert.ok(twoSpeaker[1].end > softWrap[1].end + 0.25);
+  assert.ok(Math.abs(softWrap[1].start - singleLine[1].start) < 1e-6);
+  assert.ok(Math.abs(softWrap[1].end - singleLine[1].end) < 1e-6);
 });
